@@ -10,7 +10,9 @@
 #include <QVector>
 #include <QWidget>
 
+#ifdef PVFORGE_TEST_HOOKS
 #include <functional>
+#endif
 #include <memory>
 
 class QColor;
@@ -523,7 +525,9 @@ private:
     QString m_dragMarkerId;
     int m_markerDragStartFrame = 0;
     int m_markerDragFrame = 0;
+#ifdef PVFORGE_TEST_HOOKS
     std::function<bool(QString*)> m_markerRenamePromptForTest;
+#endif
 
     DragMode m_dragMode = DragMode::None;
     EntityId m_dragEntity = kInvalidEntity;

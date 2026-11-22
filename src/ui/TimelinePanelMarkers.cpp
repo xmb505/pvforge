@@ -102,11 +102,13 @@ bool TimelinePanel::promptMarkerRename(const QString& id)
 
     QString title = found->title;
     bool accepted = false;
+#ifdef PVFORGE_TEST_HOOKS
     if (m_markerRenamePromptForTest)
     {
         accepted = m_markerRenamePromptForTest(&title);
     }
     else
+#endif
     {
         bool ok = false;
         title = QInputDialog::getText(this, QStringLiteral("重命名标记"),
