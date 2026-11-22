@@ -57,6 +57,8 @@ target_link_libraries(pvf_html2_concurrency_tests PRIVATE
     Qt6::Test
 )
 
+# P0 regression lives here (not in pvf_html2_tests): the default data row
+# needs no browser, the opt-in row keeps a real Chrome render in flight.
 add_test(NAME html2.concurrency
          COMMAND pvf_html2_concurrency_tests)
 set_tests_properties(html2.concurrency PROPERTIES

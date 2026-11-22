@@ -2,6 +2,8 @@
 #include "html2/LocalBundleServer.h"
 #include "html2/PvhtmlRenderer.h"
 
+#include "html2framehelpers.h"
+
 #include "htmlcommon/HtmlBrowser.h"
 #include "htmlcache/FrameKey.h"
 
@@ -30,6 +32,8 @@
 #include <functional>
 
 namespace {
+
+using namespace pvf::html2::test;
 
 int gChecks = 0;
 int gFailures = 0;
@@ -64,14 +68,6 @@ void checkDetail(bool condition, const char* expression, const char* file, int l
 #define CHECK(condition) check((condition), #condition, __FILE__, __LINE__)
 #define CHECK_DETAIL(condition, detail) \
     checkDetail((condition), #condition, __FILE__, __LINE__, (detail))
-
-bool writeFile(const QString& path, const QByteArray& content)
-{
-    QFile file(path);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
-        return false;
-    return file.write(content) == content.size();
-}
 
 bool colorNear(const QImage& image, int x, int y, const QColor& expected, int tolerance = 8)
 {
@@ -266,19 +262,6 @@ window.addEventListener("pvforgeframe", function () {
     if (!writeFile(bundle + QStringLiteral("/index.html"), html.toUtf8()))
         return QString();
     return bundle;
-}
-
-// Cases that need a live browser call this first. Exit 77 is registered as
-// CTest SKIP_RETURN_CODE; returning 0 made the test look green while it had
-// exercised nothing.
-void requireChrome()
-{
-    static const bool available =
-        !pvf::html::HtmlBrowser::detectExecutable().isEmpty();
-    if (available)
-        return;
-    QTextStream(stdout) << "SKIP: no Chromium-based browser found\n";
-    std::exit(77);
 }
 
 bool waitForFuture(QFuture<QImage>& future, int timeoutMs)

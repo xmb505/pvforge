@@ -12,6 +12,7 @@
 #include <QRecursiveMutex>
 #include <QSharedPointer>
 #include <QString>
+#include <QThread>
 #include <QVector>
 
 #include <atomic>
@@ -173,6 +174,32 @@ private:
     struct LowResOutcome;
     struct LowResSubmission;
 
+    // One heap block owns the state a detached frontend thread still needs
+    // after the service is gone. The thread keeps a shared_ptr to this block
+    // and never touches `alive`/`owner` without holding `mutex`, so the service
+    // clears `alive` (and then `owner`) under the lock before it starts
+    // destroying members. Shared ownership means the block outlives the
+    // service: a frame still rendering at stop() simply finds alive == false
+    // and drops its submission instead of calling into freed memory.
+    struct SharedState
+    {
+        SharedState(HtmlFrameService* service, QThread* frontend)
+            : owner(service)
+            , frontendThread(frontend)
+        {
+        }
+
+        QMutex mutex;
+        // Cleared by stop()/the destructor while `mutex` is held. The worker
+        // checks it before every service callback.
+        std::atomic_bool alive{true};
+        // Non-atomic on purpose: only ever read or written under `mutex`.
+        HtmlFrameService* owner = nullptr;
+        QThread* frontendThread = nullptr;
+        template <typename Fn>
+        void exec(const Fn& fn);
+    };
+
     // Memoised entry-file hash: the key is the absolute path of the entry
     // file, the value its size, its modification time and its SHA-256.
     struct EntryHashMemo
@@ -243,6 +270,12 @@ private:
     std::unique_ptr<LockedFrameCache> m_memoryProxy;
     std::unique_ptr<DiskCacheProxy> m_diskProxy;
     std::unique_ptr<htmlcache::TieredCache> m_tiered;
+
+    // Shared with every FrontendWorker, and outlives both the worker and the
+    // service. stop() clears its alive flag under its mutex before joining the
+    // worker and before any other member is torn down, so a worker that can
+    // still be running never reaches a dead service.
+    std::shared_ptr<SharedState> m_shared;
 
     std::atomic<int> m_memoryHits{0};
     std::atomic<int> m_diskHits{0};

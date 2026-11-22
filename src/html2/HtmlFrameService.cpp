@@ -51,14 +51,30 @@ struct HtmlFrameService::LowResSubmission
     QSharedPointer<LowResOutcome> outcome;
 };
 
+// Runs `fn(owner)` on the frontend thread, or nothing at all once the service
+// marked the state dead. `mutex` is held across the call, which makes the
+// lookup atomic with the stop()/destructor sequence: stop() sets alive under
+// the same lock *before* it joins the thread, so a worker either sees the
+// guard cleared or finishes the callback before stop() can destroy anything.
+// FrontendWorker only ever takes its own mutex outside of these callbacks, so
+// the two locks are never acquired in opposite orders.
+template <typename Fn>
+void HtmlFrameService::SharedState::exec(const Fn& fn)
+{
+    QMutexLocker locker(&mutex);
+    if (alive.load(std::memory_order_acquire) && owner)
+        fn(*owner);
+}
+
 // Frontend renderer thread. It owns one PvhtmlRenderer for its whole lifetime
 // and processes only the newest queued request; a newer request cancels the
 // queued one while the frame currently rendering is allowed to finish.
 class FrontendWorker final : public QThread
 {
 public:
-    FrontendWorker(HtmlFrameService* service, QString chromeExecutable)
-        : m_service(service)
+    FrontendWorker(std::shared_ptr<HtmlFrameService::SharedState> state,
+                   QString chromeExecutable)
+        : m_state(std::move(state))
         , m_chromeExecutable(std::move(chromeExecutable))
     {
     }
@@ -68,6 +84,8 @@ public:
         requestStop();
         wait();
     }
+
+    void detach() { m_detached.store(true, std::memory_order_release); }
 
     bool waitForStart(QString* error)
     {
@@ -96,8 +114,10 @@ public:
         }
         if (preempted)
         {
-            m_service->finishLowRes(*preempted, QImage{},
-                                    QStringLiteral("superseded by a newer request"), false);
+            m_state->exec([&preempted](HtmlFrameService& service) {
+                service.finishLowRes(*preempted, QImage{},
+                                     QStringLiteral("superseded by a newer request"), false);
+            });
         }
     }
 
@@ -110,21 +130,47 @@ public:
             m_pending.reset();
         }
         if (cancelled)
-            m_service->finishLowRes(*cancelled, QImage{}, QStringLiteral("cancelled"), false);
+        {
+            m_state->exec([&cancelled](HtmlFrameService& service) {
+                service.finishLowRes(*cancelled, QImage{}, QStringLiteral("cancelled"), false);
+            });
+        }
     }
 
+    // Marks every in-flight and queued request failed while still inside the
+    // guarded callback, then asks the thread to exit. Nothing is reported
+    // afterwards, even if the renderer needs a long time to shut down.
     void requestStop()
     {
-        std::optional<HtmlFrameService::LowResSubmission> cancelled;
+        for (;;)
         {
-            QMutexLocker locker(&m_mutex);
-            m_stop = true;
-            cancelled = std::move(m_pending);
-            m_pending.reset();
-            m_cond.wakeAll();
+            std::optional<HtmlFrameService::LowResSubmission> dropped;
+            bool stopFinished = false;
+            {
+                QMutexLocker locker(&m_mutex);
+                if (m_pending)
+                {
+                    dropped = std::move(m_pending);
+                    m_pending.reset();
+                }
+                else
+                {
+                    m_stop = true;
+                    m_cond.wakeAll();
+                    stopFinished = true;
+                }
+            }
+
+            if (!dropped)
+            {
+                if (stopFinished)
+                    return;
+                continue;
+            }
+            m_state->exec([&dropped](HtmlFrameService& service) {
+                service.finishLowRes(*dropped, QImage{}, QStringLiteral("cancelled"), false);
+            });
         }
-        if (cancelled)
-            m_service->finishLowRes(*cancelled, QImage{}, QStringLiteral("cancelled"), false);
     }
 
 protected:
@@ -160,35 +206,59 @@ protected:
 
             // A prefetch or another request may have filled the cache between
             // the caller's lookup and this worker picking the job up.
+            bool ran = false;
             QImage cached;
-            const HtmlFrameService::CacheTier tier =
-                m_service->lookupCached(pending->key, &cached);
+            FrameRequest normalized;
+            auto tier = HtmlFrameService::CacheTier::Miss;
+            m_state->exec([&](HtmlFrameService& service) {
+                ran = true;
+                tier = service.lookupCached(pending->key, &cached);
+                normalized = service.normalizedRequest(pending->request);
+            });
+            if (!ran)
+                break; // the service is already gone
+
+            // A prefetch may have filled the cache between the caller's
+            // lookup and this worker picking the job up.
             if (tier != HtmlFrameService::CacheTier::Miss)
             {
-                m_service->noteHit(tier);
-                m_service->finishLowRes(*pending, cached, QString(), true);
+                m_state->exec([&](HtmlFrameService& service) {
+                    service.noteHit(tier);
+                    service.finishLowRes(*pending, cached, QString(), true);
+                });
                 continue;
             }
 
             QString renderError;
-            const QImage image = renderer.renderFrame(
-                m_service->normalizedRequest(pending->request), &renderError);
-            if (image.isNull())
-            {
-                m_service->finishLowRes(*pending, QImage{}, renderError, true);
-                continue;
-            }
+            const QImage image = renderer.renderFrame(normalized, &renderError);
 
-            m_service->storeCached(pending->key, image);
-            m_service->noteRender();
-            m_service->finishLowRes(*pending, image, QString(), true);
+            // The callback, the cache write and the counters must be gated: the
+            // service can be destroyed while this thread is rendering.
+            m_state->exec([&](HtmlFrameService& service) {
+                if (image.isNull())
+                {
+                    service.finishLowRes(*pending, QImage{}, renderError, true);
+                    return;
+                }
+                service.storeCached(pending->key, image);
+                service.noteRender();
+                service.finishLowRes(*pending, image, QString(), true);
+            });
         }
 
         renderer.stop();
+
+        // Detached by a stop() that ran on this thread: nobody joins us, so the
+        // worker retires itself once Chrome is gone. Methods are only called
+        // before the thread starts (by the service) or after it finishes (by
+        // detach()), so releasing from within run() is safe here.
+        if (m_detached.load(std::memory_order_acquire))
+            delete this;
     }
 
 private:
-    HtmlFrameService* m_service = nullptr;
+    std::shared_ptr<HtmlFrameService::SharedState> m_state;
+    std::atomic_bool m_detached{false};
     mutable QMutex m_mutex;
     QWaitCondition m_cond;
     QWaitCondition m_startCond;
@@ -761,12 +831,18 @@ HtmlFrameService::HtmlFrameService(QString cacheRoot, qint64 memoryBytes, qint64
     , m_cacheRoot(std::move(cacheRoot))
     , m_memoryBytes(memoryBytes)
     , m_diskBytes(diskBytes)
+    , m_shared(std::make_shared<SharedState>(this, QThread::currentThread()))
 {
 }
 
 HtmlFrameService::~HtmlFrameService()
 {
     stop();
+    // stop() already retired the frontend thread; this only drops the last
+    // non-worker reference. A worker that outlived stop() (it may still be
+    // tearing down Chrome) keeps the block alive, and its exec() calls find
+    // the guard cleared.
+    m_shared.reset();
 }
 
 bool HtmlFrameService::start(QString* error)
@@ -803,7 +879,7 @@ bool HtmlFrameService::start(QString* error)
                                                             m_diskProxy.get());
     }
 
-    m_frontendWorker = std::make_unique<FrontendWorker>(this, m_chromeExecutable);
+    m_frontendWorker = std::make_unique<FrontendWorker>(m_shared, m_chromeExecutable);
     m_frontendWorker->start();
 
     QString frontendError;
@@ -848,11 +924,40 @@ bool HtmlFrameService::start(QString* error)
 void HtmlFrameService::stop()
 {
     QMutexLocker locker(&m_lifecycleMutex);
-    if (m_frontendWorker)
+    // Blocking joins below only ever come from the thread that owns this
+    // service. A worker thread (it may be rendering when another thread stops
+    // the service) must never join itself: it only clears the guard, so its
+    // callbacks turn into no-ops, and the worker destroys itself once it
+    // notices. Waiting for the in-flight request from a foreign thread is
+    // destructive: Qt's own QThread::wait() would early-return and delete a
+    // thread that is still running.
+    if (QThread::currentThread() != m_shared->frontendThread)
     {
-        m_frontendWorker->requestStop();
-        m_frontendWorker->wait();
-        m_frontendWorker.reset();
+        {
+            QMutexLocker stateLock(&m_shared->mutex);
+            m_shared->alive.store(false, std::memory_order_release);
+        }
+        if (m_frontendWorker)
+        {
+            // Fails the queued request while the service is still alive, then
+            // asks the thread to exit. The frame currently rendering is allowed
+            // to finish; its callback sees the cleared guard and does nothing.
+            m_frontendWorker->requestStop();
+            m_frontendWorker->wait();
+            m_frontendWorker.reset();
+        }
+    }
+    else
+    {
+        // On the frontend thread the caller cannot wait for itself; the
+        // detached worker retires itself (in run()) once the render returns.
+        QMutexLocker stateLock(&m_shared->mutex);
+        m_shared->alive.store(false, std::memory_order_release);
+        if (m_frontendWorker)
+        {
+            m_frontendWorker->requestStop();
+            m_frontendWorker.release();
+        }
     }
     if (m_cacheWorker)
     {
