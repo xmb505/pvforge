@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace pvf {
 
@@ -211,7 +212,7 @@ void TimelinePanel::refreshFromSession()
                 setSelectedEntity(selected);
         }
     }
-    for (ClipPopup* popup : m_popups)
+    for (const QPointer<ClipPopup>& popup : std::as_const(m_popups))
         if (popup && popup->panel())
         {
             popup->panel()->setReadOnlySnapshot(m_snapshot);
@@ -247,7 +248,7 @@ void TimelinePanel::setCurrentFrame(int frame)
     if (m_dragMode == DragMode::None && inRange)
         ensureFrameVisible(m_frame);
     update();
-    for (ClipPopup* popup : m_popups)
+    for (const QPointer<ClipPopup>& popup : std::as_const(m_popups))
         if (popup && popup->panel())
             popup->panel()->setCurrentFrame(frame);
 }
@@ -374,7 +375,7 @@ void TimelinePanel::setDisplayFrames(bool frames)
         m_unitButton->setText(frames ? QStringLiteral("帧") : QStringLiteral("秒"));
     update();
     emit displayFramesChanged(frames);
-    for (ClipPopup* popup : m_popups)
+    for (const QPointer<ClipPopup>& popup : std::as_const(m_popups))
         if (popup && popup->panel())
             popup->panel()->setDisplayFrames(frames);
 }

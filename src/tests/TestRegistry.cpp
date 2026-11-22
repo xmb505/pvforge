@@ -39,6 +39,7 @@ Registry buildRegistry()
     registerSolverTests(registry);
     registerTimelineTests(registry);
     registerTimelineMarkerRenameTests(registry);
+    registerTimelineMarkerOverlapTests(registry);
     registerTimelineSecondsTests(registry);
     registerTimelineSnapTests(registry);
     registerTimelineEdgeSnapTests(registry);

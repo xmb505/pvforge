@@ -2,6 +2,8 @@
 
 #include "ui/TimelinePanel.h"
 
+#include <utility>
+
 namespace pvf {
 
 TimelinePanel* TimelinePanel::openPopup(EntityId ownerId)
@@ -9,13 +11,15 @@ TimelinePanel* TimelinePanel::openPopup(EntityId ownerId)
     if (!sessionMode() || ownerId == kInvalidEntity
         || ownerId == m_owner)
         return nullptr;
-    if (m_popups.contains(ownerId))
+    if (QPointer<ClipPopup> popup = m_popups.value(ownerId))
     {
-        ClipPopup* popup = m_popups.value(ownerId);
         popup->syncGeometry();
         popup->raise();
         return popup->panel();
     }
+    // A null entry only means the popup was destroyed; fall through and
+    // reopen it instead of leaving a dead key behind.
+    m_popups.remove(ownerId);
     const Entity* entity = entityById(ownerId);
     if (!entity)
         return nullptr;
@@ -38,9 +42,14 @@ TimelinePanel* TimelinePanel::openPopup(EntityId ownerId)
 
 void TimelinePanel::closeAllPopups()
 {
-    const auto popups = m_popups;
+    // Capture first: closing a child can delete a sibling entry from the map
+    // (a QPointer there turns null as soon as the widget is destroyed).
+    QVector<QPointer<ClipPopup>> popups;
+    popups.reserve(m_popups.size());
+    for (const QPointer<ClipPopup>& popup : std::as_const(m_popups))
+        popups.append(popup);
     m_popups.clear();
-    for (ClipPopup* popup : popups)
+    for (const QPointer<ClipPopup>& popup : popups)
     {
         if (!popup)
             continue;
@@ -55,17 +64,17 @@ void TimelinePanel::syncPopups()
 {
     for (auto it = m_popups.begin(); it != m_popups.end(); ++it)
     {
-        ClipPopup* popup = it.value();
-        if (!popup)
-            continue;
-        if (!entityById(it.key()) || clipRectFor(it.key()).isEmpty())
+        if (ClipPopup* popup = it.value())
         {
-            popup->hide();
-            continue;
+            if (!entityById(it.key()) || clipRectFor(it.key()).isEmpty())
+            {
+                popup->hide();
+                continue;
+            }
+            popup->syncGeometry();
+            if (popup->panel())
+                popup->panel()->syncPopups();
         }
-        popup->syncGeometry();
-        if (popup->panel())
-            popup->panel()->syncPopups();
     }
 }
 

@@ -12,6 +12,7 @@
 #include <QMessageBox>
 
 #include <algorithm>
+#include <cstdlib>
 
 namespace pvf {
 
@@ -76,12 +77,28 @@ void TimelinePanel::addMarkerAtPlayhead()
 
 QString TimelinePanel::markerAt(const QPoint& pos) const
 {
+    // Flags may overlap when two markers sit within one flag width (frames
+    // closer than ~12/m_pixelsPerFrame).  Plain first-match order would make
+    // the right-hand flag unreachable, so an overlap resolves to the flag
+    // whose own painted left edge is nearest the cursor; the cursor still has
+    // to be inside at least one flag.
+    QString best;
+    int bestDistance = 0;
     for (int i = 0; i < m_snapshot.markers.size(); ++i)
     {
-        if (markerRect(i).contains(pos))
-            return m_snapshot.markers.at(i).id;
+        const QRect rect = markerRect(i);
+        if (rect.isEmpty() || !rect.contains(pos))
+            continue;
+        // The rect's left edge stays the marker's X even when a wide flag is
+        // clamped by the scrollbar at the right edge of the lane.
+        const int distance = std::abs(pos.x() - rect.left());
+        if (best.isEmpty() || distance < bestDistance)
+        {
+            best = m_snapshot.markers.at(i).id;
+            bestDistance = distance;
+        }
     }
-    return QString();
+    return best;
 }
 
 bool TimelinePanel::promptMarkerRename(const QString& id)
@@ -195,11 +212,17 @@ void TimelinePanel::beginMarkerDrag(const QString& id, int x)
 {
     m_dragMarkerId = id;
     m_dragMode = DragMode::MoveMarker;
+    // Some paths (scrub, another marker, a cancelled drag) leave the frame
+    // fields behind; re-seed both from the marker being picked up so the
+    // first updateMarkerDrag() of this drag is never swallowed as a no-op.
     m_markerDragStartFrame = 0;
+    m_markerDragFrame = 0;
     for (const TimelineMarkerView& marker : m_snapshot.markers)
         if (marker.id == id)
+        {
             m_markerDragStartFrame = marker.frame;
-    m_markerDragFrame = m_markerDragStartFrame;
+            m_markerDragFrame = marker.frame;
+        }
     m_lastDragPos = QPointF(x, kRulerHeight - 8);
     setCursor(Qt::SizeHorCursor);
     update();
