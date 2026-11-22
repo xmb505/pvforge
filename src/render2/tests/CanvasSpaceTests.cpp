@@ -175,6 +175,31 @@ void testCanvasCameraIgnoresParent()
     CHECK(nearColor(image.pixelColor(50, 50), Qt::red));
 }
 
+void testEmptyParentStillDrawsChildren()
+{
+    Project project = makeProject();
+
+    // A transform-only group (Empty) is not a drawing entity: the renderer
+    // skips its pose and content, but its children still inherit its
+    // transform, so the offset must reach the child.
+    Entity group = makeEntity(QStringLiteral("empty-group"));
+    group.content.kind = ContentKind::Empty;
+    group.transform.x = 15.0;
+    project.entities.insert(group.uuid, group);
+
+    Entity child = makeVector(QStringLiteral("child"), 20, 20, group.uuid);
+    project.entities.insert(child.uuid, child);
+
+    QTemporaryDir directory;
+    assets::AssetStore store(directory.path());
+    const QImage image = render(project, store);
+
+    const QRect ink = inkBounds(image);
+    CHECK(!ink.isEmpty());
+    CHECK(std::abs(ink.center().x() - 65) <= 2);
+    CHECK(std::abs(ink.center().y() - 50) <= 2);
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -185,6 +210,7 @@ int main(int argc, char** argv)
 
     testCanvasChildIgnoresParent();
     testCanvasCameraIgnoresParent();
+    testEmptyParentStillDrawsChildren();
 
     QTextStream(stdout) << QStringLiteral("render2 canvas: %1 checks, %2 failures\n")
                                .arg(gChecks)

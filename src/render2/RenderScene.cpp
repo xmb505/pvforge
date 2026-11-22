@@ -10,7 +10,12 @@
 namespace pvf::render2 {
 namespace detail {
 
+// Implemented in Render.cpp.  Declared here (instead of including Render.h,
+// which would create an include cycle through this file's public entry points)
+// so RenderScene.cpp can reach the shared helpers without the forwarding
+// wrappers that used to live in Render.cpp.
 bool activeAt(const model::Entity& entity, double projectFrame);
+bool paintsPixels(const model::Entity& entity);
 void paintContent(QPainter& painter, const model::Entity& entity,
                   const assets::AssetStore& store, const Options& options,
                   double projectFrame);
@@ -68,7 +73,12 @@ void drawEntitySubtree(QPainter& painter, const model::Project& project,
                           world, cache, visited, index, options, editorHidden);
     }
 
-    if (detail::activeAt(entity, projectFrame))
+    // Same "draws" gate as the frame metadata (MetaBuilder::collectEntities):
+    // an entity outside its clip range, or one that paints no pixels (Empty
+    // transform-only group, Camera, standalone audio), is not posed or
+    // decoded.  Descendants still recurse above and below, so an invisible
+    // parent keeps transforming its visible children.
+    if (detail::activeAt(entity, projectFrame) && detail::paintsPixels(entity))
     {
         const anim::Pose pose = anim::evaluateEntity(
             project, uuid, projectFrame, world, cache);

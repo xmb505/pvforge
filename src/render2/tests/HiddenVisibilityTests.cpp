@@ -66,10 +66,11 @@ Entity makeVector(const Uuid& uuid, const Uuid& parent = Uuid())
 }
 
 QImage render(const Project& project, const assets::AssetStore& store,
-              bool skipHidden)
+              bool skipHidden, double projectFrame = 0.0)
 {
     render2::Options options;
     options.skipHidden = skipHidden;
+    options.projectFrame = projectFrame;
     render2::SceneWorld world(project, store);
     anim::Cache cache;
     return render2::renderFrame(project, store, options, world, cache);
@@ -146,6 +147,68 @@ void testWorkbenchHiddenParentInheritance()
     CHECK(nearColor(render(project, store, true).pixelColor(50, 50), Qt::red));
 }
 
+void testRangeHidesPerFrameButKeepsChildren()
+{
+    // The clip range is not a per-frame visibility track: a parent that has
+    // not entered yet is still the transform source of its children.  It must
+    // not be skipped wholesale (that would drop the child offset), and a leaf
+    // outside its own range must still be blank.
+    Project project = makeProject();
+
+    Entity vectorParent = makeVector(QStringLiteral("vector-parent"));
+    vectorParent.transform.x = 20.0;
+    project.entities.insert(vectorParent.uuid, vectorParent);
+    Entity child = makeVector(QStringLiteral("child"), vectorParent.uuid);
+    child.content.vector.width = 20.0;
+    child.content.vector.height = 20.0;
+    child.content.vector.fillColor = QStringLiteral("#ff0000ff");
+    project.entities.insert(child.uuid, child);
+
+    Entity emptyParent = makeVector(QStringLiteral("empty-parent"));
+    emptyParent.content.kind = ContentKind::Empty;
+    project.entities.insert(emptyParent.uuid, emptyParent);
+    Entity emptyChild =
+        makeVector(QStringLiteral("empty-child"), emptyParent.uuid);
+    emptyChild.content.vector.width = 20.0;
+    emptyChild.content.vector.height = 20.0;
+    project.entities.insert(emptyChild.uuid, emptyChild);
+
+    QTemporaryDir directory;
+    assets::AssetStore store(directory.path());
+
+    // The 100 px vector parent covers the canvas, so the purple 20 px child
+    // is only visible when its parent's pose (x = 20) is applied to it.
+    const QColor centre =
+        render(project, store, false, 1.0).pixelColor(50, 50);
+    CHECK(nearColor(centre, Qt::red));
+    CHECK(!nearColor(centre, QColor(QStringLiteral("#ff0000ff"))));
+
+    // Frame 15 is past emptyParent's own range, which only decides whether
+    // that (Empty) entity paints, never its children's transform.
+    const QColor later =
+        render(project, store, false, 15.0).pixelColor(50, 50);
+    CHECK(!nearColor(later, QColor(QStringLiteral("#ff0000ff"))));
+}
+
+void testInactiveLeafIsBlank()
+{
+    Project project = makeProject();
+    Entity late = makeVector(QStringLiteral("late"));
+    late.start = 5;
+    late.content.vector.fillColor = QStringLiteral("#ff0000ff");
+    project.entities.insert(late.uuid, late);
+
+    QTemporaryDir directory;
+    assets::AssetStore store(directory.path());
+
+    // Frame 1 is before the clip starts, frame 6 is inside it.  Either frame
+    // painting the wrong way means the range gate stopped working.
+    CHECK(nearColor(render(project, store, false, 1.0).pixelColor(50, 50),
+                    kBackground));
+    CHECK(nearColor(render(project, store, false, 6.0).pixelColor(50, 50),
+                    QColor(QStringLiteral("#ff0000ff"))));
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -158,6 +221,8 @@ int main(int argc, char** argv)
     testKeyframeVisibilityStillHides();
     testWorkbenchSkipsHidden();
     testWorkbenchHiddenParentInheritance();
+    testRangeHidesPerFrameButKeepsChildren();
+    testInactiveLeafIsBlank();
 
     QTextStream(stdout) << QStringLiteral("render2-hidden: %1 checks, %2 failures\n")
                                .arg(gChecks)

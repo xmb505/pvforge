@@ -44,16 +44,6 @@ QColor colorOr(const QString& value, const QColor& fallback)
     return color.isValid() ? color : fallback;
 }
 
-bool activeAt(const model::Entity& entity, double projectFrame)
-{
-    // Closed range [start, end] covers the whole frame interval
-    // [start, end + 1).  The fractional form also covers integer frames and
-    // 2x/4x export samples: frame 133.5 of a 0–133 clip is visible, 134.0 is
-    // not.
-    return projectFrame >= double(entity.start)
-           && projectFrame < double(entity.end + 1);
-}
-
 QVariantMap textStyleData(const model::TextContent& text)
 {
     QVariantMap data;
@@ -101,6 +91,55 @@ QSize placeholderSize(const assets::AssetStore& store,
         return QSize(kDefaultHtmlWidth, kDefaultHtmlHeight);
     return QSize(kDefaultVisualWidth, kDefaultVisualHeight);
 }
+
+} // namespace
+
+namespace detail {
+
+// Shareable one-liners that RenderScene.cpp also needs.  They live in
+// `detail` (not the anonymous namespace) so the scene walker can declare and
+// call them directly, without a second definition or a forwarding wrapper.
+bool activeAt(const model::Entity& entity, double projectFrame)
+{
+    // Closed range [start, end] covers the whole frame interval
+    // [start, end + 1).  The fractional form also covers integer frames and
+    // 2x/4x export samples: frame 133.5 of a 0–133 clip is visible, 134.0 is
+    // not.
+    return projectFrame >= double(entity.start)
+           && projectFrame < double(entity.end + 1);
+}
+
+void paintContent(QPainter& painter, const model::Entity& entity,
+                  const assets::AssetStore& store, const Options& options,
+                  double projectFrame);
+
+// Shared with RenderScene.cpp: content kinds that put pixels on the canvas.
+// A Camera or Empty entity only contributes a transform to its children and
+// audio never contributes at all, so their pose and asset decode can be
+// skipped.  The workbench frame metadata (MetaBuilder::paintsPixels) applies
+// the same rule so the cached frame and the live renderer agree.
+bool paintsPixels(const model::Entity& entity)
+{
+    switch (entity.content.kind)
+    {
+    case ContentKind::Text:
+    case ContentKind::Vector:
+        return true;
+    case ContentKind::Asset: {
+        const AssetType type = entity.content.asset.type;
+        return type == AssetType::Image || type == AssetType::Video
+               || type == AssetType::Html;
+    }
+    case ContentKind::Camera:
+    case ContentKind::Empty:
+        return false;
+    }
+    return false;
+}
+
+} // namespace detail
+
+namespace {
 
 QRectF centeredRect(const QSizeF& size)
 {
@@ -329,6 +368,10 @@ void paintVector(QPainter& painter, const model::VectorContent& vector)
     painter.drawPath(path);
 }
 
+} // namespace
+
+namespace detail {
+
 void paintText(QPainter& painter, const model::TextContent& text)
 {
     if (text.text.isEmpty())
@@ -459,6 +502,10 @@ void paintContent(QPainter& painter, const model::Entity& entity,
     }
 }
 
+} // namespace
+
+namespace detail {
+
 QSizeF contentSize(const model::Entity& entity, const assets::AssetStore& store,
                    double projectFrame)
 {
@@ -501,6 +548,10 @@ QSizeF contentSize(const model::Entity& entity, const assets::AssetStore& store,
     return {};
 }
 
+} // namespace detail
+
+namespace {
+
 QPainterPath localCollisionPath(const model::Entity& entity,
                                 const assets::AssetStore& store,
                                 double projectFrame)
@@ -525,7 +576,7 @@ QPainterPath localCollisionPath(const model::Entity& entity,
         && entity.content.asset.type == AssetType::Audio)
         return {};
 
-    const QSizeF size = contentSize(entity, store, projectFrame);
+    const QSizeF size = detail::contentSize(entity, store, projectFrame);
     if (size.width() < 1.0 || size.height() < 1.0)
         return {};
 
@@ -533,6 +584,10 @@ QPainterPath localCollisionPath(const model::Entity& entity,
     path.addRect(centeredRect(size));
     return path;
 }
+
+} // namespace
+
+namespace detail {
 
 QTransform canvasView(const QSize& output, const QRectF& worldRect)
 {
@@ -598,34 +653,6 @@ QTransform cameraView(const model::Project& project, const Options& options,
     return canvasView(output, quad.boundingRect());
 }
 
-} // namespace
-
-namespace detail {
-
-bool activeAt(const model::Entity& entity, double projectFrame)
-{
-    return pvf::render2::activeAt(entity, projectFrame);
-}
-
-void paintContent(QPainter& painter, const model::Entity& entity,
-                  const assets::AssetStore& store, const Options& options,
-                  double projectFrame)
-{
-    pvf::render2::paintContent(painter, entity, store, options, projectFrame);
-}
-
-QTransform canvasView(const QSize& output, const QRectF& worldRect)
-{
-    return pvf::render2::canvasView(output, worldRect);
-}
-
-QTransform cameraView(const model::Project& project, const Options& options,
-                      anim::World& world, anim::Cache& cache,
-                      const QSize& output)
-{
-    return pvf::render2::cameraView(project, options, world, cache, output);
-}
-
 } // namespace detail
 
 model::Content animatedContent(const model::Entity& entity, double projectFrame)
@@ -663,7 +690,7 @@ QPainterPath SceneWorld::shapeOf(const Uuid& uuid, int projectFrame) const
     const auto it = m_project.entities.constFind(uuid);
     if (it == m_project.entities.constEnd())
         return {};
-    if (!activeAt(it.value(), projectFrame))
+    if (!detail::activeAt(it.value(), projectFrame))
         return {};
 
     const QPainterPath local =
@@ -689,7 +716,7 @@ QVector<Uuid> SceneWorld::physicsEntities(int projectFrame) const
     for (auto it = m_project.entities.constBegin();
          it != m_project.entities.constEnd(); ++it)
     {
-        if (!activeAt(it.value(), projectFrame))
+        if (!detail::activeAt(it.value(), projectFrame))
             continue;
         if (anim::physicsInteractAt(m_project, it.key(), projectFrame))
             result.append(it.key());
