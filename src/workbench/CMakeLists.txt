@@ -117,4 +117,26 @@ if(BUILD_TESTING)
             TIMEOUT 120
         )
     endforeach()
+
+    # Decode-side guarantees: the painted pixel format of a hit and the
+    # deferred last-access writes.
+    add_executable(pvf_workbench_cache_decode_tests
+                   tests/WorkbenchCacheDecodeTests.cpp)
+    target_link_libraries(pvf_workbench_cache_decode_tests
+                          PRIVATE pvf_workbench Qt6::Test)
+
+    set(PVF_WORKBENCH_CACHE_DECODE_TEST_CASES
+        qoiHitIsPremultiplied
+        webpHitIsPremultiplied
+        hitsDeferLastAccessWrites
+    )
+
+    foreach(test_case IN LISTS PVF_WORKBENCH_CACHE_DECODE_TEST_CASES)
+        add_test(NAME workbench.${test_case}
+                 COMMAND pvf_workbench_cache_decode_tests ${test_case})
+        set_tests_properties(workbench.${test_case} PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_IM_MODULE=none"
+            TIMEOUT 120
+        )
+    endforeach()
 endif()

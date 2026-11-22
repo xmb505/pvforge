@@ -14,6 +14,7 @@
 #include <QHash>
 #include <QImageReader>
 #include <QImageWriter>
+#include <QSet>
 
 #include <utility>
 
@@ -21,6 +22,13 @@ namespace pvf::workbench {
 namespace {
 
 constexpr int kWebpQuality = 80;
+
+// A hit used to run its own SQLite UPDATE (Store::touch -> upsertRow).  While
+// playback re-reads the same handful of frames every tick that is one write
+// per hit, i.e. per painted frame.  Keep at most this many hit keys pending and
+// write them once per this many hits instead.
+constexpr int kMaxPendingTouches = 64;
+constexpr int kTouchesPerFlush = 32;
 
 const QString kQoiCodec = QStringLiteral("qoi");
 const QString kWebpCodec = QStringLiteral("webp");
@@ -89,22 +97,36 @@ QByteArray encodeFrame(const QImage& image, const QString& codec)
     return codec == kQoiCodec ? encodeQoi(image) : encodeWebp(image);
 }
 
+// Every decoded frame enters the memory LRU in the format the viewport paints
+// with (SmoothPixmapTransform, scaled to the widget) and the rendered misses
+// are stored in.  QOI hands back straight RGBA8888 and libwebp gives BGR/RGB
+// variants; leaving them alone made Qt convert pixel by pixel on every paint.
+// QOI files are untouched: this is a decode-side conversion only.
 QImage decodeFrame(const QString& path, const QString& codec)
 {
     perf::Scope decodeScope(codec == kQoiCodec ? "缓存解码/QOI"
                                                : "缓存解码/WebP",
                             perf::Category::Decode);
+    QImage image;
     if (codec == kQoiCodec)
     {
         QFile file(path);
         if (!file.open(QIODevice::ReadOnly))
             return {};
-        return decodeQoi(file.readAll());
+        image = decodeQoi(file.readAll());
+    }
+    else
+    {
+        QImageReader reader(path, QByteArrayLiteral("webp"));
+        reader.setAutoTransform(false);
+        image = reader.read();
     }
 
-    QImageReader reader(path, QByteArrayLiteral("webp"));
-    reader.setAutoTransform(false);
-    return reader.read();
+    if (image.isNull()
+        || image.format() == QImage::Format_ARGB32_Premultiplied)
+        return image;
+    perf::Scope formatScope("缓存解码/格式转换", perf::Category::Decode);
+    return image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
 }
 
 } // namespace
@@ -131,7 +153,34 @@ struct Cache::Impl
     // itself only knows content keys, so this map powers cachedFrames() and
     // disappears with the process (a reopened cache proves hits via matches()).
     QHash<int, QString> frameToKey;
+
+    // Deferred last-access writes for hit records (see kMaxPendingTouches).
+    QSet<QString> pendingTouches;
+    int touchesSinceFlush = 0;
+
+    void flushTouches();
+    void noteTouch(const QString& key);
 };
+
+void Cache::Impl::flushTouches()
+{
+    touchesSinceFlush = 0;
+    if (pendingTouches.isEmpty() || !store || !store->isValid())
+        return;
+    perf::Scope touchScope("缓存访问时间", perf::Category::Sqlite);
+    const QSet<QString> keys = std::exchange(pendingTouches, {});
+    for (const QString& key : keys)
+        store->touch(key);
+}
+
+void Cache::Impl::noteTouch(const QString& key)
+{
+    pendingTouches.insert(key);
+    ++touchesSinceFlush;
+    if (pendingTouches.size() >= kMaxPendingTouches
+        || touchesSinceFlush >= kTouchesPerFlush)
+        flushTouches();
+}
 
 Cache::Cache(QString root, QString cameraKey, Options options, QObject* parent)
     : QObject(parent)
@@ -236,9 +285,11 @@ QImage Cache::lookup(int frame, const FrameMeta& current, bool* hit)
         return {};
     }
 
+    // A hit means the content key matched, so the row will not move; its
+    // last-access write is safe to defer (see kMaxPendingTouches).
     if (const std::optional<QImage> memory = d->memory.get(key))
     {
-        d->store->touch(key);
+        d->noteTouch(key);
         d->store->noteHit();
         d->frameToKey.insert(frame, key);
         if (hit)
@@ -264,7 +315,7 @@ QImage Cache::lookup(int frame, const FrameMeta& current, bool* hit)
         return {};
     }
 
-    d->store->touch(key);
+    d->noteTouch(key);
     d->memory.put(key, image);
     d->store->noteHit();
     d->frameToKey.insert(frame, key);
@@ -357,6 +408,9 @@ bool Cache::storeEncoded(int frame, const FrameMeta& meta,
         }
     }
 
+    // The pending touches were last-access updates; write them before the put
+    // so a sweep inside put() cannot rank them by a stale clock.
+    d->flushTouches();
     d->memory.put(key, encoded.image);
     d->frameToKey.insert(frame, key);
     perf::FrameProfiler::instance().noteCacheStore(codec == kWebpCodec);
@@ -392,6 +446,7 @@ QSet<int> Cache::cachedFrames() const
 
 CacheStats Cache::stats() const
 {
+    d->flushTouches();
     CacheStats result;
     result.budgetBytes = d->options.diskBudgetBytes;
     if (d->store)
@@ -413,6 +468,8 @@ void Cache::clear()
 {
     if (!d->valid || !d->store)
         return;
+    d->pendingTouches.clear();
+    d->touchesSinceFlush = 0;
     d->store->clear();
     d->memory.clear();
     d->frameToKey.clear();
