@@ -694,7 +694,7 @@ Result assetDelete(Tx& tx, const QJsonObject& args)
     if (!confirmed(args))
     {
         QJsonObject affected;
-        affected.insert(QStringLiteral("missingEntities"), missing);
+        affected.insert(QStringLiteral("usedByEntities"), missing);
         QJsonObject details;
         details.insert(QStringLiteral("requires"), QStringLiteral("confirm"));
         details.insert(QStringLiteral("affected"), affected);
@@ -714,6 +714,11 @@ Result assetDelete(Tx& tx, const QJsonObject& args)
     data.insert(QStringLiteral("deleted"), true);
     data.insert(QStringLiteral("trashed"), true);
     data.insert(QStringLiteral("undoAvailable"), true);
+    // These are the entities that still reference the hash: deleting the asset
+    // never touches them, they merely become "missing" afterwards.  The old
+    // name said the opposite, so usedByEntities is primary and
+    // missingEntities stays as a deprecated alias for existing callers.
+    data.insert(QStringLiteral("usedByEntities"), missing);
     data.insert(QStringLiteral("missingEntities"), missing);
     return tx.finish(data, QStringLiteral("pvf: delete asset \"%1\"").arg(name));
 }

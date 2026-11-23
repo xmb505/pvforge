@@ -233,6 +233,10 @@ if(BUILD_TESTING)
         errorsSchemaListsAllCodes
         guidePitfallsTopicAvailable
         projectUpdateRejectsDeadConfirm
+        entityUpdatePatchSchemaListsAllowedKeys
+        trimAndMarkersSchemasDocumentDefaults
+        assetDeleteReportsUsedByEntities
+        guidesStateThereIsNoExportTool
     )
     foreach(test_case IN LISTS PVF_MCP2_PR2_TEST_CASES)
         add_test(NAME mcp2.${test_case} COMMAND pvf_mcp2_pr2_tests ${test_case})

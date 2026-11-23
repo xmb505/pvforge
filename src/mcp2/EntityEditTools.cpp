@@ -207,8 +207,18 @@ Result applyEntityPatch(Tx& tx, model::Entity& entity, const QJsonObject& patch,
     for (auto it = patch.constBegin(); it != patch.constEnd(); ++it)
     {
         if (!allowed.contains(it.key()))
+        {
+            // The schema is closed, so a rejected key must say what *is* legal
+            // instead of leaving the caller to guess (issues #146 follow-up).
+            QJsonObject details;
+            details.insert(QStringLiteral("allowedFields"),
+                           QJsonArray::fromStringList(allowed));
             return failure(QStringLiteral("invalid_argument"),
-                           QStringLiteral("patch 不允许字段 %1").arg(it.key()));
+                           QStringLiteral("patch 不允许字段 %1（允许：%2）")
+                               .arg(it.key(),
+                                    allowed.join(QStringLiteral(", "))),
+                           details);
+        }
     }
 
     Result error;

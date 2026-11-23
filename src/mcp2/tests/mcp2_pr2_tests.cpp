@@ -9,6 +9,7 @@
 #include "store/Store.h"
 
 #include <QGuiApplication>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QStringList>
@@ -82,6 +83,10 @@ private slots:
     void errorsSchemaListsAllCodes();
     void guidePitfallsTopicAvailable();
     void projectUpdateRejectsDeadConfirm();
+    void entityUpdatePatchSchemaListsAllowedKeys();
+    void trimAndMarkersSchemasDocumentDefaults();
+    void assetDeleteReportsUsedByEntities();
+    void guidesStateThereIsNoExportTool();
 };
 
 void Mcp2Pr2Tests::toolsListDocumentsKeyframeAnimationParams()
@@ -266,6 +271,252 @@ void Mcp2Pr2Tests::projectUpdateRejectsDeadConfirm()
     QVERIFY2(renamed.value(QStringLiteral("ok")).toBool(),
              qPrintable(errorCode(renamed)));
     QCOMPARE(fixture.store->project().settings.name, QStringLiteral("新名字"));
+}
+
+// The patch object is closed in the schema, so the text must name every key
+// applyEntityPatch() accepts and nothing it rejects (start/end/parentUuid).
+void Mcp2Pr2Tests::entityUpdatePatchSchemaListsAllowedKeys()
+{
+    Fixture fixture;
+    QVERIFY(fixture.init());
+
+    const QJsonObject tool =
+        findTool(fixture.service->listTools(), QStringLiteral("entity.update"));
+    QVERIFY(!tool.isEmpty());
+    const QJsonObject patchProperties =
+        tool.value(QStringLiteral("inputSchema")).toObject()
+            .value(QStringLiteral("properties")).toObject()
+            .value(QStringLiteral("patch")).toObject()
+            .value(QStringLiteral("properties")).toObject();
+
+    const QStringList allowed = {
+        QStringLiteral("name"),         QStringLiteral("row"),
+        QStringLiteral("hidden"),       QStringLiteral("locked"),
+        QStringLiteral("inheritVisibility"), QStringLiteral("visible"),
+        QStringLiteral("physicsInteract"),   QStringLiteral("space"),
+        QStringLiteral("followParentRange"), QStringLiteral("transform"),
+        QStringLiteral("content"),
+    };
+    QCOMPARE(patchProperties.size(), allowed.size());
+    for (const QString& key : allowed)
+    {
+        QVERIFY2(patchProperties.contains(key),
+                 qPrintable(QStringLiteral("patch schema 缺少 %1").arg(key)));
+    }
+    // Type changes and destructive defaults carry prose; plain booleans may not.
+    for (const QString& key :
+         {QStringLiteral("name"), QStringLiteral("row"), QStringLiteral("hidden"),
+          QStringLiteral("locked"), QStringLiteral("space"),
+          QStringLiteral("followParentRange"), QStringLiteral("transform"),
+          QStringLiteral("content")})
+    {
+        QVERIFY2(patchProperties.value(key).toObject().contains(
+                     QStringLiteral("description")),
+                 qPrintable(QStringLiteral("patch.%1 没有说明").arg(key)));
+    }
+    for (const QString& key : {QStringLiteral("start"), QStringLiteral("end"),
+                               QStringLiteral("parentUuid"),
+                               QStringLiteral("keyframes")})
+    {
+        QVERIFY2(!patchProperties.contains(key),
+                 qPrintable(QStringLiteral("patch schema 不该声明 %1").arg(key)));
+    }
+
+    // The rejection itself stays a refusal, but now hands back the whitelist.
+    const QString uuid =
+        fixture.call(QStringLiteral("entity.create"),
+                     QJsonObject{{QStringLiteral("name"), QStringLiteral("补丁")},
+                                 {QStringLiteral("start"), 0},
+                                 {QStringLiteral("end"), 30}})
+            .value(QStringLiteral("data")).toObject()
+            .value(QStringLiteral("uuid")).toString();
+    QVERIFY(!uuid.isEmpty());
+    const QJsonObject result = fixture.call(
+        QStringLiteral("entity.update"),
+        QJsonObject{{QStringLiteral("uuid"), uuid},
+                    {QStringLiteral("patch"),
+                     QJsonObject{{QStringLiteral("start"), 5}}}});
+    QVERIFY(!result.value(QStringLiteral("ok")).toBool());
+    QCOMPARE(errorCode(result), QStringLiteral("invalid_argument"));
+    const QJsonObject details =
+        result.value(QStringLiteral("error")).toObject()
+            .value(QStringLiteral("details")).toObject();
+    const QJsonArray allowedFields =
+        details.value(QStringLiteral("allowedFields")).toArray();
+    QCOMPARE(allowedFields.size(), allowed.size());
+    for (const QString& key : allowed)
+        QVERIFY2(allowedFields.contains(QJsonValue(key)), qPrintable(key));
+    QVERIFY2(errorMessage(result).contains(QStringLiteral("允许")),
+             qPrintable(errorMessage(result)));
+}
+
+void Mcp2Pr2Tests::trimAndMarkersSchemasDocumentDefaults()
+{
+    Fixture fixture;
+    QVERIFY(fixture.init());
+
+    const QJsonObject tools = fixture.service->listTools();
+    const QJsonObject trimProperties =
+        findTool(tools, QStringLiteral("entity.trim"))
+            .value(QStringLiteral("inputSchema")).toObject()
+            .value(QStringLiteral("properties")).toObject();
+    for (const QString& key :
+         {QStringLiteral("start"), QStringLiteral("end"),
+          QStringLiteral("confirm")})
+    {
+        QVERIFY2(trimProperties.value(key).toObject()
+                     .value(QStringLiteral("description")).toString().size() > 4,
+                 qPrintable(QStringLiteral("entity.trim.%1 没有说明").arg(key)));
+    }
+    const QString trimConfirm =
+        trimProperties.value(QStringLiteral("confirm")).toObject()
+            .value(QStringLiteral("description")).toString();
+    QVERIFY2(trimConfirm.contains(QStringLiteral("删")), qPrintable(trimConfirm));
+
+    // Both the tool schema and the data schema must say that omitting color/tags
+// resets them; the implementation always assigns the whole marker.
+    const QJsonObject markerShape = schemaOf(fixture, QStringLiteral("markers"));
+    QVERIFY(!markerShape.isEmpty());
+    const std::initializer_list<QJsonObject> markerPropertiesSets = {
+        findTool(tools, QStringLiteral("markers.set"))
+            .value(QStringLiteral("inputSchema")).toObject()
+            .value(QStringLiteral("properties")).toObject(),
+        markerShape.value(QStringLiteral("properties")).toObject(),
+    };
+    for (const QJsonObject& markerProperties : markerPropertiesSets)
+    {
+        const QString colorDoc = markerProperties.value(QStringLiteral("color"))
+                                     .toObject()
+                                     .value(QStringLiteral("description")).toString();
+        QVERIFY2(colorDoc.contains(QStringLiteral("#ffbe3c")), qPrintable(colorDoc));
+        const QString tagsDoc = markerProperties.value(QStringLiteral("tags"))
+                                    .toObject()
+                                    .value(QStringLiteral("description")).toString();
+        QVERIFY2(tagsDoc.contains(QStringLiteral("清空")), qPrintable(tagsDoc));
+    }
+
+    // Behaviour proof for the documented default reset: an update that omits
+    // color/tags drops the previous values instead of keeping them.
+    const QJsonObject created = fixture.call(
+        QStringLiteral("markers.set"),
+        QJsonObject{{QStringLiteral("frame"), 12},
+                    {QStringLiteral("title"), QStringLiteral("A")},
+                    {QStringLiteral("tags"),
+                     QJsonArray{QStringLiteral("music")}}});
+    QVERIFY2(created.value(QStringLiteral("ok")).toBool(),
+             qPrintable(errorCode(created)));
+    const QJsonObject firstMarker = created.value(QStringLiteral("data")).toObject()
+                                        .value(QStringLiteral("marker")).toObject();
+    const QString id = firstMarker.value(QStringLiteral("id")).toString();
+    QVERIFY(!id.isEmpty() || firstMarker.contains(QStringLiteral("id")));
+    const QJsonObject updated = fixture.call(
+        QStringLiteral("markers.set"),
+        QJsonObject{{QStringLiteral("id"), id},
+                    {QStringLiteral("frame"), 13},
+                    {QStringLiteral("title"), QStringLiteral("B")}});
+    QVERIFY2(updated.value(QStringLiteral("ok")).toBool(),
+             qPrintable(errorCode(updated)));
+    const QJsonObject marker = updated.value(QStringLiteral("data")).toObject()
+                                   .value(QStringLiteral("marker")).toObject();
+    QCOMPARE(marker.value(QStringLiteral("color")).toString(),
+             QStringLiteral("#ffbe3c"));
+    QVERIFY(marker.value(QStringLiteral("tags")).toArray().isEmpty());
+}
+
+void Mcp2Pr2Tests::assetDeleteReportsUsedByEntities()
+{
+    Fixture fixture;
+    QVERIFY(fixture.init());
+    fixture.service->setExternalImportConfirmer([](const QString&) { return true; });
+
+    const QString imagePath = fixture.temp.filePath(QStringLiteral("pic.png"));
+    QImage image(8, 8, QImage::Format_ARGB32);
+    image.fill(Qt::red);
+    QVERIFY(image.save(imagePath));
+
+    const QJsonObject imported = fixture.call(
+        QStringLiteral("asset.import"),
+        QJsonObject{{QStringLiteral("path"), imagePath},
+                    {QStringLiteral("name"), QStringLiteral("红图")}});
+    QVERIFY2(imported.value(QStringLiteral("ok")).toBool(),
+             qPrintable(errorCode(imported)));
+    const QString hash = imported.value(QStringLiteral("data")).toObject()
+                             .value(QStringLiteral("asset")).toObject()
+                             .value(QStringLiteral("hash")).toString();
+    QVERIFY(!hash.isEmpty());
+
+    const QJsonObject entity = fixture.call(
+        QStringLiteral("entity.create"),
+        QJsonObject{{QStringLiteral("name"), QStringLiteral("引用者")},
+                    {QStringLiteral("start"), 0},
+                    {QStringLiteral("end"), 30},
+                    {QStringLiteral("content"),
+                     QJsonObject{{QStringLiteral("kind"), QStringLiteral("asset")},
+                                 {QStringLiteral("assetHash"), hash}}}});
+    QVERIFY2(entity.value(QStringLiteral("ok")).toBool(),
+             qPrintable(errorCode(entity)));
+    const QString uuid = entity.value(QStringLiteral("data")).toObject()
+                             .value(QStringLiteral("uuid")).toString();
+    QVERIFY(!uuid.isEmpty());
+
+    // Refusing without confirm reports the referencing entity under the new
+    // name: these entities are kept, they only lose their asset.
+    const QJsonObject refused = fixture.call(
+        QStringLiteral("asset.delete"), QJsonObject{{QStringLiteral("hash"), hash}});
+    QCOMPARE(errorCode(refused), QStringLiteral("confirm_required"));
+    const QJsonArray affected = refused.value(QStringLiteral("error")).toObject()
+                                    .value(QStringLiteral("details")).toObject()
+                                    .value(QStringLiteral("affected")).toObject()
+                                    .value(QStringLiteral("usedByEntities")).toArray();
+    QCOMPARE(affected.size(), 1);
+    QCOMPARE(affected.at(0).toString(), uuid);
+
+    const QJsonObject deleted = fixture.call(
+        QStringLiteral("asset.delete"),
+        QJsonObject{{QStringLiteral("hash"), hash}, {QStringLiteral("confirm"), true}});
+    QVERIFY2(deleted.value(QStringLiteral("ok")).toBool(), qPrintable(errorCode(deleted)));
+    const QJsonObject data = deleted.value(QStringLiteral("data")).toObject();
+    QCOMPARE(data.value(QStringLiteral("usedByEntities")).toArray().size(), 1);
+    // The legacy alias keeps the same value for existing callers.
+    QCOMPARE(data.value(QStringLiteral("missingEntities")).toArray(),
+             data.value(QStringLiteral("usedByEntities")).toArray());
+    // Deleting the asset never deletes the entity that referenced it.
+    QVERIFY(fixture.store->project().entities.contains(uuid));
+
+    const QString description =
+        findTool(fixture.service->listTools(), QStringLiteral("asset.delete"))
+            .value(QStringLiteral("description")).toString();
+    QVERIFY2(description.contains(QStringLiteral("usedByEntities")),
+             qPrintable(description));
+}
+
+void Mcp2Pr2Tests::guidesStateThereIsNoExportTool()
+{
+    Fixture fixture;
+    QVERIFY(fixture.init());
+
+    // tools/list really has no export tool, so the guide statement is true.
+    const QJsonArray tools = fixture.service->listTools()
+                                 .value(QStringLiteral("tools")).toArray();
+    QCOMPARE(tools.size(), 48);
+    for (const QJsonValue& value : tools)
+    {
+        const QString name = value.toObject().value(QStringLiteral("name")).toString();
+        QVERIFY2(!name.contains(QStringLiteral("export")), qPrintable(name));
+    }
+
+    for (const QString& topic :
+         {QStringLiteral("authoring"), QStringLiteral("pitfalls")})
+    {
+        const QJsonObject result = fixture.call(
+            QStringLiteral("guide.get"), QJsonObject{{QStringLiteral("topic"), topic}});
+        QVERIFY2(result.value(QStringLiteral("ok")).toBool(), qPrintable(errorCode(result)));
+        const QString markdown = result.value(QStringLiteral("data")).toObject()
+                                     .value(QStringLiteral("markdown")).toString();
+        QVERIFY2(markdown.contains(QStringLiteral("没有视频导出工具")),
+                 qPrintable(markdown));
+        QVERIFY2(markdown.contains(QStringLiteral("GUI")), qPrintable(markdown));
+    }
 }
 
 int main(int argc, char** argv)

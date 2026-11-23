@@ -246,11 +246,11 @@ QJsonObject schemaTopic(const QString& topic)
     {
         return openSchema({
             {QStringLiteral("id"), prop(QStringLiteral("string"), QStringLiteral("省略 = 新建"))},
-            {QStringLiteral("frame"), prop(QStringLiteral("integer"), QStringLiteral("全局帧号"))},
-            {QStringLiteral("title"), prop(QStringLiteral("string"), QStringLiteral("1..256 字符"))},
-            {QStringLiteral("note"), prop(QStringLiteral("string"), QStringLiteral("最长 4096"))},
-            {QStringLiteral("tags"), arrayOf(QStringLiteral("string"), QStringLiteral("最多 32 个"))},
-            {QStringLiteral("color"), prop(QStringLiteral("string"), QStringLiteral("CSS hex"))},
+            {QStringLiteral("frame"), prop(QStringLiteral("integer"), QStringLiteral("全局帧号，0..1000000"))},
+            {QStringLiteral("title"), prop(QStringLiteral("string"), QStringLiteral("1..256 字符，必填"))},
+            {QStringLiteral("note"), prop(QStringLiteral("string"), QStringLiteral("最长 4096；省略 = 清空"))},
+            {QStringLiteral("tags"), arrayOf(QStringLiteral("string"), QStringLiteral("最多 32 个，每个 <= 64 字符；省略 = 清空，不是保留原值"))},
+            {QStringLiteral("color"), prop(QStringLiteral("string"), QStringLiteral("CSS hex；省略 = 重置为 #ffbe3c，不是保留原值"))},
         });
     }
     if (topic == QLatin1String("errors"))
@@ -351,6 +351,7 @@ QString guideMarkdown(const QString& topic)
             "- 批量工具全成功或全回滚。\n"
             "- 锁定实体和祖先不能写；MCP 不能解锁。\n"
             "- 删除实体/素材必须带 `confirm: true`。\n"
+            "- 当前**没有视频导出工具**（`tools/list` 里也没有）：`preview.render_frame` / `preview.render_range` 只出临时 PNG 供自查，不出 MP4。出片必须在 PVForge GUI 里由人类打开导出对话框完成；不要尝试拼 ffmpeg 命令或找隐藏的导出工具。\n"
             "- 整帧关键帧：一个关键帧 = 该帧的全部动画参数 + 一个整体缓动 + 可选注释。没有 `track`，没有单参数轨道；`keyframes.set` 每个对象必须含 `frame,x,y,rotation,scaleX,scaleY,opacity,visible,physicsInteract`，以及该内容类型的全部 `content` 动画参数。缺多个动画参数时一次返回 `details.missingFields` 与 `details.requiredFields`。\n")
             + QStringLiteral("- 缓动名大小写不敏感；完整白名单：") + easingWhitelist()
             + QStringLiteral("（别名 easein/easeout/easeinout/step 分别归一化为 "
@@ -427,12 +428,13 @@ QString guideMarkdown(const QString& topic)
             "- `fadeIn` / `fadeOut` 是 asset 内容的通用字段：任意素材类型都能写，单位秒、范围 0..36000，只有音频混音真正生效；视觉素材写了不会报错。\n"
             "- `project.update` 只能改 `name` / `background`；`fps`、`width`、`height` 创建后锁定，传了返回 `conflict`（不是静默忽略）。`confirm` 不是合法参数，传了返回 `invalid_argument`。\n"
             "- `row` 规则：主时间线（`parentUuid` 为空）必须 `row >= 0`；私有时间线允许负 `row`，可把子实体放到父实体下层。reparent 回主时间线时不能留负 row。\n"
-            "- `keyframes.setMany` 的格式是 `{items:[{uuid,keyframes:[整帧...]}]}`。每个整帧必须含 `frame,x,y,rotation,scaleX,scaleY,opacity,visible,physicsInteract` 和该内容类型的全部动画参数，`frame` 相对实体 start、范围 `0..duration-1`，没有 `track`。缺字段会一次返回全部 `details.missingFields`；只改单个字段用 `keyframes.upsert`。\n"
+            "- `keyframes.setMany` 的格式是 `{items:[{uuid,keyframes:[整帧...]}]}`，每个整帧的格式与 `keyframes.set` 相同：必须含 `frame,x,y,rotation,scaleX,scaleY,opacity,visible,physicsInteract` 和该内容类型的全部动画参数，`frame` 相对实体 start、范围 `0..duration-1`，没有 `track`。缺动画参数时一次返回全部 `details.missingFields` 与 `details.requiredFields`；只改单个字段用 `keyframes.upsert`。\n"
             "- 动画参数按内容类型：text `pixelSize/lineHeight/letterSpacing/padding/boxWidth/boxHeight/strokeWidth`；vector `width/height/cornerRadius/strokeWidth`；audio `volume`；image/video/html/camera/empty 无（`content` 可省略或传 `{}`，HTML 数字变量写进 `htmlVars`）。\n"
             "- `asset.assign` 会冲突：camera 不能换素材；text/vector 必须先用 `entity.update` 把 `patch.content` 改成 `{\"kind\":\"empty\"}`，再 assign；音频与 image/video/html 互不兼容。实体时长超过素材剩余长度时会自动裁剪实体，若会删除子实体则返回 `conflict`。\n"
             "- 工程未打开时所有工具返回 `not_available`；Git 未启用时写工具返回 `permission_denied`（details.reason=`git_disabled`），只读工具仍可用，不要重试写操作。\n"
             "- 单次工具执行超过 15 秒会返回 `request_timeout` 并回滚，不留下半成品。\n"
-            "- 删除实体/素材必须带 `confirm: true`；`entity.trim` 会级联裁剪子实体，删子实体同样需要 confirm。\n");
+            "- 删除实体/素材必须带 `confirm: true`；`entity.trim` 会级联裁剪子实体，删子实体同样需要 confirm。\n"
+            "- 没有视频导出工具：MCP 只能渲染临时 PNG（`preview.*`）。出片要人类在 GUI 里操作导出对话框；不要找 export 工具，也不要自己调 ffmpeg。\n");
     return QString();
 }
 
@@ -560,10 +562,34 @@ QJsonObject listTools()
                       {QStringLiteral("includeKeyframes"), prop(QStringLiteral("boolean"), QStringLiteral("返回整帧关键帧数组"))},
                       {QStringLiteral("includeSolvers"), prop(QStringLiteral("boolean"), QString())},
                       {QStringLiteral("tree"), prop(QStringLiteral("boolean"), QStringLiteral("默认 false；true 时从根节点递归返回 children 嵌套树"))}})));
+    // The patch object is closed: applyEntityPatch() rejects every key outside
+    // this list with "patch 不允许字段 X" (+ details.allowedFields), so the
+    // schema spells the keys out instead of hiding them behind
+    // additionalProperties:false.
+    QJsonObject entityPatchSchema = objectSchema({
+        {QStringLiteral("name"), prop(QStringLiteral("string"), QStringLiteral("1..256 字符"))},
+        {QStringLiteral("row"), prop(QStringLiteral("integer"), QStringLiteral("主时间线 >= 0；私有时间线可为负"))},
+        {QStringLiteral("hidden"), prop(QStringLiteral("boolean"), QStringLiteral("工作台画布可见性，不影响导出"))},
+        {QStringLiteral("locked"), prop(QStringLiteral("boolean"), QStringLiteral("只能传 true；传 false 返回 permission_denied（MCP 不能解锁）"))},
+        {QStringLiteral("inheritVisibility"), prop(QStringLiteral("boolean"), QString())},
+        {QStringLiteral("visible"), prop(QStringLiteral("boolean"), QStringLiteral("最终画面可见性，可关键帧化"))},
+        {QStringLiteral("physicsInteract"), prop(QStringLiteral("boolean"), QStringLiteral("参与碰撞"))},
+        {QStringLiteral("space"), prop(QStringLiteral("string"), QStringLiteral("parent|canvas"))},
+        {QStringLiteral("followParentRange"), prop(QStringLiteral("boolean"), QStringLiteral("true 时区间必须等于直接父区间"))},
+        {QStringLiteral("transform"), prop(QStringLiteral("object"), QStringLiteral("x/y/rotation/scaleX/scaleY/pivotX/pivotY/opacity 的子集（按对象合并）"))},
+        {QStringLiteral("content"), contentSchema()},
+    });
+    entityPatchSchema.insert(
+        QStringLiteral("description"),
+        QStringLiteral("只接受上面列出的 11 个键；start/end/parentUuid/keyframes 等"
+                       "不在这里（时间用 entity.move/entity.trim，父级用 "
+                       "entity.reparent，关键帧用 keyframes.*，换素材用 "
+                       "asset.assign）。传其他键返回 invalid_argument，"
+                       "details.allowedFields 给出允许清单。"));
     tools.append(toolSchema(
         QStringLiteral("entity.update"), QStringLiteral("局部修改实体（不改时间/父级/关键帧/素材引用）"),
         objectSchema({{QStringLiteral("uuid"), prop(QStringLiteral("string"), QString())},
-                      {QStringLiteral("patch"), prop(QStringLiteral("object"), QString())}},
+                      {QStringLiteral("patch"), entityPatchSchema}},
                      {QStringLiteral("uuid"), QStringLiteral("patch")})));
     tools.append(toolSchema(
         QStringLiteral("entity.updateMany"), QStringLiteral("批量局部修改，整批一个 commit"),
@@ -580,9 +606,9 @@ QJsonObject listTools()
     tools.append(toolSchema(
         QStringLiteral("entity.trim"), QStringLiteral("裁剪实体并级联裁剪子实体；删子实体需 confirm"),
         objectSchema({{QStringLiteral("uuid"), prop(QStringLiteral("string"), QString())},
-                      {QStringLiteral("start"), prop(QStringLiteral("integer"), QString())},
-                      {QStringLiteral("end"), prop(QStringLiteral("integer"), QString())},
-                      {QStringLiteral("confirm"), prop(QStringLiteral("boolean"), QString())}},
+                      {QStringLiteral("start"), prop(QStringLiteral("integer"), QStringLiteral("新全局起始帧（>= 0）；与 end 至少给一个，省略则保持原值"))},
+                      {QStringLiteral("end"), prop(QStringLiteral("integer"), QStringLiteral("新全局结束帧（闭区间，含 end）；不能小于 start 或超出父实体范围"))},
+                      {QStringLiteral("confirm"), prop(QStringLiteral("boolean"), QStringLiteral("仅在裁剪会删除子实体时必须为 true，否则返回 confirm_required；不会删子实体时不需要"))}},
                      {QStringLiteral("uuid")})));
     tools.append(toolSchema(
         QStringLiteral("entity.reparent"),
@@ -775,7 +801,10 @@ QJsonObject listTools()
                      {QStringLiteral("hash"), QStringLiteral("tags")})));
     tools.append(toolSchema(
         QStringLiteral("asset.delete"),
-        QStringLiteral("删除素材（移入工程回收站，可撤销），必须 confirm"),
+        QStringLiteral("删除素材（移入工程回收站，可撤销），必须 confirm；返回的 "
+                       "usedByEntities 是仍引用该素材的实体 UUID 列表，"
+                       "这些实体不会被删除，只会变成素材缺失（旧字段名 "
+                       "missingEntities 为兼容保留，值相同）"),
         objectSchema({{QStringLiteral("hash"), prop(QStringLiteral("string"), QString())},
                       {QStringLiteral("confirm"), prop(QStringLiteral("boolean"), QString())}},
                      {QStringLiteral("hash"), QStringLiteral("confirm")})));
@@ -787,13 +816,14 @@ QJsonObject listTools()
                       {QStringLiteral("offset"), prop(QStringLiteral("integer"), QString())},
                       {QStringLiteral("limit"), prop(QStringLiteral("integer"), QString())}})));
     tools.append(toolSchema(
-        QStringLiteral("markers.set"), QStringLiteral("创建或更新标记"),
+        QStringLiteral("markers.set"),
+        QStringLiteral("创建或更新标记"),
         objectSchema({{QStringLiteral("id"), prop(QStringLiteral("string"), QStringLiteral("省略 = 新建"))},
-                      {QStringLiteral("frame"), prop(QStringLiteral("integer"), QString())},
-                      {QStringLiteral("title"), prop(QStringLiteral("string"), QString())},
-                      {QStringLiteral("note"), prop(QStringLiteral("string"), QString())},
-                      {QStringLiteral("tags"), arrayOf(QStringLiteral("string"), QString())},
-                      {QStringLiteral("color"), prop(QStringLiteral("string"), QString())}},
+                      {QStringLiteral("frame"), prop(QStringLiteral("integer"), QStringLiteral("全局帧号，0..1000000"))},
+                      {QStringLiteral("title"), prop(QStringLiteral("string"), QStringLiteral("1..256 字符，必填"))},
+                      {QStringLiteral("note"), prop(QStringLiteral("string"), QStringLiteral("最长 4096；省略 = 清空"))},
+                      {QStringLiteral("tags"), arrayOf(QStringLiteral("string"), QStringLiteral("最多 32 个，每个 <= 64 字符；省略 = 清空，不是保留原值"))},
+                      {QStringLiteral("color"), prop(QStringLiteral("string"), QStringLiteral("CSS hex；省略 = 重置为 #ffbe3c，不是保留原值"))}},
                      {QStringLiteral("frame"), QStringLiteral("title")})));
     tools.append(toolSchema(
         QStringLiteral("markers.remove"), QStringLiteral("删除标记"),
