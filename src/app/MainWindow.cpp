@@ -602,6 +602,9 @@ void MainWindow::buildSessionShell()
                     state.viewScale = m_timeline->pixelsPerFrame();
             });
         }
+        // export.video must not open a second decoder set / Chrome instance
+        // while the GUI export of this same project is still encoding.
+        m_session->setExportFramesBusy([this] { return m_exportRunning; });
         wireSessionMcpServer();
         updateSessionMcpStatus();
         refreshSessionHistory();

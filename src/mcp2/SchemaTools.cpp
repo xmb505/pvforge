@@ -366,10 +366,8 @@ QString guideMarkdown(const QString& topic)
             "- 批量工具全成功或全回滚。\n"
             "- 锁定实体和祖先不能写；MCP 不能解锁。\n"
             "- 删除实体/素材必须带 `confirm: true`。\n"
-            "- 当前**没有视频导出工具**（`tools/list` 里也没有）：`preview.render_frame` / `preview.render_range` 只出临时 PNG 供自查，不出 MP4。出片必须在 PVForge GUI 里由人类打开导出对话框完成；不要尝试拼 ffmpeg 命令或找隐藏的导出工具。\n"
+            "- 出片用 `export.video`（`outputPath` 绝对路径、`.mp4`/`.mov`；已存在文件需 `overwrite: true`；导出的画面是工程真实素材帧；导出很慢，超过 15 秒工具死线后改用 `export.status` 查进度，不要并发重复调用）。细节见 `guide.get` 的 `export` 主题。\n"
             "- 整帧关键帧：一个关键帧 = 该帧的全部动画参数 + 一个整体缓动 + 可选注释。没有 `track`，没有单参数轨道；`keyframes.set` 每个对象必须含 `frame,x,y,rotation,scaleX,scaleY,opacity,visible,physicsInteract`，以及该内容类型的全部 `content` 动画参数。缺多个动画参数时一次返回 `details.missingFields` 与 `details.requiredFields`。\n")
-            + QStringLiteral(
-            "- 出片用 `export.video`（`outputPath` 绝对路径、`.mp4`/`.mov`；已存在文件需 `overwrite: true`；导出很慢，超过 15 秒工具死线后改用 `export.status` 查进度，不要并发重复调用）。细节见 `guide.get` 的 `export` 主题。\n")
             + QStringLiteral("- 缓动名大小写不敏感；完整白名单：") + easingWhitelist()
             + QStringLiteral("（别名 easein/easeout/easeinout/step 分别归一化为 "
                              "easeinquad/easeoutquad/easeinoutquad/instant）。\n")
@@ -416,6 +414,7 @@ QString guideMarkdown(const QString& topic)
             "- `fps` 默认工程 fps，只接受 1x/2x/4x；`crf` 0..51（默认 20）；`width`/`height` 1..8192，奇数向下取偶，只给一边时按工程宽高比推导。\n"
             "- 同步阻塞：几十秒到几分钟。超过 15 秒工具死线时调用方可能先收到 `request_timeout`，但导出会继续跑完；用 `export.status` 看 `framesWritten/totalFrames/etaSeconds`。\n"
             "- 同一进程同时只允许一个导出，第二个返回 `conflict`；`export.status` 只读，不受限流和写权限影响。\n"
+            "- 画面来自编辑器注入的真实素材帧：视频走独立解码器、HTML 走 final-only Chrome 全清帧；没有注入时返回 `not_available`（reason=`export_frame_providers_missing`），不会编码占位图。\n"
             "- 失败或取消不会留下半成品：写到 `<outputPath>.part.mp4` 后原子改名，中间文件在失败时删除。\n");
     if (topic == QLatin1String("assets"))
         return QStringLiteral(
@@ -462,7 +461,7 @@ QString guideMarkdown(const QString& topic)
             "- 工程未打开时所有工具返回 `not_available`；Git 未启用时写工具返回 `permission_denied`（details.reason=`git_disabled`），只读工具仍可用，不要重试写操作。\n"
             "- 单次工具执行超过 15 秒会返回 `request_timeout` 并回滚，不留下半成品。\n"
             "- 删除实体/素材必须带 `confirm: true`；`entity.trim` 会级联裁剪子实体，删子实体同样需要 confirm。\n"
-            "- 没有视频导出工具：MCP 只能渲染临时 PNG（`preview.*`）。出片要人类在 GUI 里操作导出对话框；不要找 export 工具，也不要自己调 ffmpeg。\n");
+            "- 出片用 `export.video`（绝对路径 `.mp4`/`.mov`，已存在文件要 `overwrite: true`），画面是工程真实素材帧；超过 15 秒工具死线后用 `export.status` 查进度。`preview.*` 只出临时 PNG 供自查。\n");
     return QString();
 }
 
@@ -792,6 +791,8 @@ QJsonObject listTools()
                        "默认范围是整个摄像机区间，startFrame/endFrame 是闭区间且必须在摄像机区间内；"
                        "fps 默认工程 fps 且只接受工程 fps 的 1x/2x/4x；crf 0..51 越小越清晰。"
                        "导出期间会持有独占锁，同时只能有一个导出；失败或取消不会留下半成品文件。"
+                       "画面来自编辑器注入的真实素材帧（视频解码器 + HTML 浏览器）；没有注入时"
+                       "返回 not_available（reason=export_frame_providers_missing），不会编码占位图。"
                        "耗时长（几十秒到几分钟），超过 15 秒工具死线时调用方会先收到 request_timeout，"
                        "但导出仍会跑完，可用 export.status 查询进度"),
         objectSchema(

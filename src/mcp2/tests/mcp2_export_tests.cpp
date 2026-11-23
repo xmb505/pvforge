@@ -3,6 +3,7 @@
 // check that the export job slot refuses a concurrent export.  Kept in its own
 // binary so the historical mcp2 test file stays under its size ratchet.
 
+#include "mcp2/ExportSession.h"
 #include "mcp2/ExportTools.h"
 #include "mcp2/Internal.h"
 #include "mcp2/Service.h"
@@ -15,12 +16,15 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QImage>
 #include <QGuiApplication>
 #include <QJsonObject>
 #include <QProcess>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QtTest>
+
+#include <utility>
 
 using namespace pvf;
 
@@ -61,6 +65,101 @@ bool h264EncoderAvailable()
         return false;
     return process.exitStatus() == QProcess::NormalExit
            && process.readAllStandardOutput().contains("libx264");
+}
+
+// A real asset directory (asset.json + content) so render2 sees the entity as
+// present instead of painting the missing-asset card.  No media file is needed:
+// the frame providers are fakes that never touch the bytes.
+QString writeTestAsset(const QString& projectRoot, QChar hashFill,
+                       AssetType type)
+{
+    const QString hash(64, hashFill);
+    const QString directory = QDir(projectRoot).filePath(
+        QStringLiteral("assets/") + hash);
+    if (!QDir().mkpath(directory))
+        return {};
+
+    QJsonObject metadata;
+    metadata.insert(QStringLiteral("hash"), hash);
+    metadata.insert(QStringLiteral("type"),
+                    type == AssetType::Html ? QStringLiteral("html")
+                                            : QStringLiteral("video"));
+    metadata.insert(QStringLiteral("name"), QStringLiteral("test-asset"));
+    metadata.insert(QStringLiteral("width"), 64);
+    metadata.insert(QStringLiteral("height"), 32);
+
+    if (type == AssetType::Html)
+    {
+        if (!QDir().mkpath(directory + QStringLiteral("/bundle")))
+            return QString{};
+        metadata.insert(QStringLiteral("entry"), QStringLiteral("index.html"));
+        QFile entry(directory + QStringLiteral("/bundle/index.html"));
+        if (!entry.open(QIODevice::WriteOnly))
+            return QString{};
+        entry.write("<html><body></body></html>");
+        entry.close();
+    }
+    else
+    {
+        QFile content(directory + QStringLiteral("/content.bin"));
+        if (!content.open(QIODevice::WriteOnly))
+            return QString{};
+        content.write("asset-bytes");
+        content.close();
+    }
+
+    QFile json(directory + QStringLiteral("/asset.json"));
+    if (!json.open(QIODevice::WriteOnly))
+        return QString{};
+    json.write(QJsonDocument(metadata).toJson());
+    json.close();
+    return hash;
+}
+
+// export.video reads process-wide providers/installer; keep every case from
+// inheriting the one before it.
+struct ExportProviderScope
+{
+    ~ExportProviderScope()
+    {
+        mcp2::setExportFrameProviderInstaller({});
+        mcp2::resetExportFrameProviders();
+    }
+};
+
+// Creates a video/HTML asset entity covering frames [0, 9] through the public
+// tools, so export.video sees a layer that needs a frame provider.
+QString createAssetEntity(pvf::mcp2test::Fixture& fixture, QChar hashFill,
+                          AssetType type, const QString& name)
+{
+    const QString hash = writeTestAsset(fixture.store->root(), hashFill, type);
+    if (hash.isEmpty())
+        return {};
+
+    const QString typeName = type == AssetType::Html ? QStringLiteral("html")
+                                                     : QStringLiteral("video");
+    const QJsonObject created = fixture.call(
+        QStringLiteral("entity.create"),
+        QJsonObject{{QStringLiteral("name"), name},
+                    {QStringLiteral("start"), 0},
+                    {QStringLiteral("end"), 9},
+                    {QStringLiteral("content"),
+                     QJsonObject{{QStringLiteral("kind"), QStringLiteral("asset")},
+                                 {QStringLiteral("assetHash"), hash},
+                                 {QStringLiteral("assetType"), typeName}}}});
+    if (!created.value(QStringLiteral("ok")).toBool())
+        return {};
+    return created.value(QStringLiteral("data"))
+        .toObject()
+        .value(QStringLiteral("uuid"))
+        .toString();
+}
+
+QImage redFrame()
+{
+    QImage image(64, 32, QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::red);
+    return image;
 }
 
 QJsonObject argsFor(const QString& outputPath)
@@ -133,6 +232,9 @@ private slots:
     void statusReportsLastJobAfterSuccess();
     void concurrentExportRefused();
     void realExportWritesMp4();
+    void realExportUsesInjectedFrameProviders();
+    void placeholderFramesAreRefused();
+    void editorSnapshotReplacesProject();
 };
 
 void Mcp2ExportTests::toolsListedAndDocumented()
@@ -375,6 +477,141 @@ void Mcp2ExportTests::realExportWritesMp4()
 
     // Exports write outside the project, so no commit is ever created for them.
     QCOMPARE(fixture.store->history(0).size(), fixture.historySize());
+}
+
+// The whole point of the provider handshake: an export of real asset entities
+// must ask the installed providers once per encoded frame, not fall back to
+// render2 placeholder cards.
+void Mcp2ExportTests::realExportUsesInjectedFrameProviders()
+{
+    if (!h264EncoderAvailable())
+        QSKIP("ffmpeg 缺少 libx264，无法执行真实导出用例");
+
+    ExportProviderScope scope;
+    Fixture fixture;
+    QVERIFY(fixture.setupSimpleScene());
+    QVERIFY(!createAssetEntity(fixture, QLatin1Char('a'), AssetType::Video,
+                               QStringLiteral("视频"))
+                 .isEmpty());
+    QVERIFY(!createAssetEntity(fixture, QLatin1Char('b'), AssetType::Html,
+                               QStringLiteral("HTML"))
+                 .isEmpty());
+
+    int videoCalls = 0;
+    int htmlCalls = 0;
+    int installerCalls = 0;
+    QSize installerSize(-1, -1);
+    mcp2::setExportFrameProviders(
+        [&videoCalls](const Uuid&, double) {
+            ++videoCalls;
+            return redFrame();
+        },
+        [&htmlCalls](const Uuid&, double) {
+            ++htmlCalls;
+            return redFrame();
+        });
+    mcp2::setExportFrameProviderInstaller(
+        [&installerCalls, &installerSize](int, int, QSize outputSize) {
+            ++installerCalls;
+            installerSize = outputSize;
+            return true;
+        });
+
+    const QString path = fixture.temp.filePath(QStringLiteral("frames.mp4"));
+    QJsonObject args = argsFor(path);
+    args.insert(QStringLiteral("startFrame"), 0);
+    args.insert(QStringLiteral("endFrame"), 9);
+    args.insert(QStringLiteral("crf"), 35);
+    const QJsonObject result = fixture.call(QStringLiteral("export.video"), args);
+    QVERIFY2(result.value(QStringLiteral("ok")).toBool(),
+             qPrintable(errorCode(result) + QStringLiteral(": ")
+                        + errorMessage(result)));
+
+    const QJsonObject data = dataOf(result);
+    QCOMPARE(data.value(QStringLiteral("framesWritten")).toInt(), 10);
+    // The editor was asked for a snapshot covering exactly this request; an
+    // unset outputSize is forwarded as "the project canvas".
+    QCOMPARE(installerCalls, 1);
+    QVERIFY(installerSize.isEmpty());
+    // ...and both providers rendered one frame per encoded frame.
+    QCOMPARE(videoCalls, 10);
+    QCOMPARE(htmlCalls, 10);
+    QVERIFY(QFileInfo::exists(path));
+}
+
+// Without providers export2 would draw "视频"/"HTML" placeholder cards.  The
+// tool refuses instead of handing the agent such a file.
+void Mcp2ExportTests::placeholderFramesAreRefused()
+{
+    ExportProviderScope scope;
+    Fixture fixture;
+    QVERIFY(fixture.setupSimpleScene());
+    QVERIFY(!createAssetEntity(fixture, QLatin1Char('c'), AssetType::Video,
+                               QStringLiteral("视频"))
+                 .isEmpty());
+
+    const QString path = fixture.temp.filePath(QStringLiteral("placeholder.mp4"));
+    QJsonObject args = argsFor(path);
+    args.insert(QStringLiteral("startFrame"), 0);
+    args.insert(QStringLiteral("endFrame"), 9);
+    const QJsonObject result = fixture.call(QStringLiteral("export.video"), args);
+    QCOMPARE(errorCode(result), QStringLiteral("not_available"));
+    QCOMPARE(errorDetails(result).value(QStringLiteral("reason")).toString(),
+             QStringLiteral("export_frame_providers_missing"));
+    QVERIFY(!QFileInfo::exists(path));
+    QVERIFY(!QFileInfo::exists(path + QStringLiteral(".part.mp4")));
+}
+
+// The editor path hands export.video its own project snapshot: the export must
+// render that copy, never the transaction's (live) project.
+void Mcp2ExportTests::editorSnapshotReplacesProject()
+{
+    if (!h264EncoderAvailable())
+        QSKIP("ffmpeg 缺少 libx264，无法执行真实导出用例");
+
+    ExportProviderScope scope;
+    Fixture fixture;
+    QVERIFY(fixture.setupSimpleScene());
+    QVERIFY(!createAssetEntity(fixture, QLatin1Char('d'), AssetType::Video,
+                               QStringLiteral("视频"))
+                 .isEmpty());
+    const QString htmlUuid = createAssetEntity(
+        fixture, QLatin1Char('e'), AssetType::Html, QStringLiteral("HTML"));
+    QVERIFY(!htmlUuid.isEmpty());
+
+    // Snapshot without the HTML entity: if the export rendered the store
+    // project instead, the HTML provider would still be called once per frame.
+    model::Project snapshot = fixture.store->project();
+    snapshot.entities.remove(htmlUuid);
+
+    int videoCalls = 0;
+    int htmlCalls = 0;
+    mcp2::setExportFrameProviderInstaller(
+        [&snapshot, &videoCalls, &htmlCalls](int, int, QSize) {
+            mcp2::setInstalledExport(
+                snapshot,
+                [&videoCalls](const Uuid&, double) {
+                    ++videoCalls;
+                    return redFrame();
+                },
+                [&htmlCalls](const Uuid&, double) {
+                    ++htmlCalls;
+                    return redFrame();
+                });
+            return true;
+        });
+
+    const QString path = fixture.temp.filePath(QStringLiteral("snapshot.mp4"));
+    QJsonObject args = argsFor(path);
+    args.insert(QStringLiteral("startFrame"), 0);
+    args.insert(QStringLiteral("endFrame"), 9);
+    args.insert(QStringLiteral("crf"), 35);
+    const QJsonObject result = fixture.call(QStringLiteral("export.video"), args);
+    QVERIFY2(result.value(QStringLiteral("ok")).toBool(),
+             qPrintable(errorCode(result) + QStringLiteral(": ")
+                        + errorMessage(result)));
+    QCOMPARE(videoCalls, 10);
+    QCOMPARE(htmlCalls, 0);
 }
 
 QTEST_MAIN(Mcp2ExportTests)

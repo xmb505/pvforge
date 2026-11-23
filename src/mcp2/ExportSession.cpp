@@ -7,44 +7,88 @@ namespace pvf::mcp2 {
 
 namespace {
 
+struct ProviderSet
+{
+    // Editor path: the project copy the providers decode against.
+    model::Project snapshot;
+    bool replacesProject = false;
+    render2::FrameProvider video;
+    render2::FrameProvider html;
+};
+
 std::mutex& providerMutex()
 {
     static std::mutex mutex;
     return mutex;
 }
 
-render2::FrameProvider& videoSlot()
+ProviderSet& providerSlot()
 {
-    static render2::FrameProvider provider;
-    return provider;
+    static ProviderSet providers;
+    return providers;
 }
 
-render2::FrameProvider& htmlSlot()
+ExportFrameProviderInstaller& installerSlot()
 {
-    static render2::FrameProvider provider;
-    return provider;
+    static ExportFrameProviderInstaller installer;
+    return installer;
 }
 
 } // namespace
+
+void setInstalledExport(const model::Project& project,
+                        const render2::FrameProvider& videoFrame,
+                        const render2::FrameProvider& htmlFrame)
+{
+    std::lock_guard<std::mutex> lock(providerMutex());
+    providerSlot() = ProviderSet{project, true, videoFrame, htmlFrame};
+}
+
+void clearInstalledExport()
+{
+    std::lock_guard<std::mutex> lock(providerMutex());
+    if (providerSlot().replacesProject)
+        providerSlot() = ProviderSet();
+}
+
+void resetExportFrameProviders()
+{
+    std::lock_guard<std::mutex> lock(providerMutex());
+    providerSlot() = ProviderSet();
+}
 
 void setExportFrameProviders(const render2::FrameProvider& videoFrame,
                              const render2::FrameProvider& htmlFrame)
 {
     std::lock_guard<std::mutex> lock(providerMutex());
-    videoSlot() = videoFrame;
-    htmlSlot() = htmlFrame;
+    providerSlot() = ProviderSet{model::Project(), false, videoFrame, htmlFrame};
 }
 
-render2::FrameProvider exportVideoFrameProvider()
+bool takeExportFrameProviders(model::Project* snapshot,
+                              render2::FrameProvider* videoFrame,
+                              render2::FrameProvider* htmlFrame)
 {
     std::lock_guard<std::mutex> lock(providerMutex());
-    return videoSlot();
+    const ProviderSet& providers = providerSlot();
+    if (!providers.video && !providers.html)
+        return false;
+    if (providers.replacesProject)
+        *snapshot = providers.snapshot;
+    *videoFrame = providers.video;
+    *htmlFrame = providers.html;
+    return true;
 }
 
-render2::FrameProvider exportHtmlFrameProvider()
+void setExportFrameProviderInstaller(ExportFrameProviderInstaller installer)
 {
     std::lock_guard<std::mutex> lock(providerMutex());
-    return htmlSlot();
+    installerSlot() = std::move(installer);
+}
+
+ExportFrameProviderInstaller exportFrameProviderInstaller()
+{
+    std::lock_guard<std::mutex> lock(providerMutex());
+    return installerSlot();
 }
 
 } // namespace pvf::mcp2

@@ -249,7 +249,7 @@ if(BUILD_TESTING)
         entityUpdatePatchSchemaListsAllowedKeys
         trimAndMarkersSchemasDocumentDefaults
         assetDeleteReportsUsedByEntities
-        guidesStateThereIsNoExportTool
+        guidesPointAtExportTools
     )
     foreach(test_case IN LISTS PVF_MCP2_PR2_TEST_CASES)
         add_test(NAME mcp2.${test_case} COMMAND pvf_mcp2_pr2_tests ${test_case})
@@ -272,6 +272,9 @@ if(BUILD_TESTING)
         statusReportsLastJobAfterSuccess
         concurrentExportRefused
         realExportWritesMp4
+        realExportUsesInjectedFrameProviders
+        placeholderFramesAreRefused
+        editorSnapshotReplacesProject
     )
     foreach(test_case IN LISTS PVF_MCP2_EXPORT_TEST_CASES)
         add_test(NAME mcp2.${test_case} COMMAND pvf_mcp2_export_tests ${test_case})

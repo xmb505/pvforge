@@ -86,7 +86,7 @@ private slots:
     void entityUpdatePatchSchemaListsAllowedKeys();
     void trimAndMarkersSchemasDocumentDefaults();
     void assetDeleteReportsUsedByEntities();
-    void guidesStateThereIsNoExportTool();
+    void guidesPointAtExportTools();
 };
 
 void Mcp2Pr2Tests::toolsListDocumentsKeyframeAnimationParams()
@@ -490,20 +490,23 @@ void Mcp2Pr2Tests::assetDeleteReportsUsedByEntities()
              qPrintable(description));
 }
 
-void Mcp2Pr2Tests::guidesStateThereIsNoExportTool()
+void Mcp2Pr2Tests::guidesPointAtExportTools()
 {
     Fixture fixture;
     QVERIFY(fixture.init());
 
-    // tools/list really has no export tool, so the guide statement is true.
+    // tools/list really has the export tools, so the guide may name them.
     const QJsonArray tools = fixture.service->listTools()
                                  .value(QStringLiteral("tools")).toArray();
-    QCOMPARE(tools.size(), 48);
+    QCOMPARE(tools.size(), 50);
+
+    // The guide must point at the real export tool instead of the removed
+    // "there is no export tool" wording, and must say the frames are real.
+    QStringList toolNames;
     for (const QJsonValue& value : tools)
-    {
-        const QString name = value.toObject().value(QStringLiteral("name")).toString();
-        QVERIFY2(!name.contains(QStringLiteral("export")), qPrintable(name));
-    }
+        toolNames << value.toObject().value(QStringLiteral("name")).toString();
+    QVERIFY(toolNames.contains(QStringLiteral("export.video")));
+    QVERIFY(toolNames.contains(QStringLiteral("export.status")));
 
     for (const QString& topic :
          {QStringLiteral("authoring"), QStringLiteral("pitfalls")})
@@ -513,9 +516,10 @@ void Mcp2Pr2Tests::guidesStateThereIsNoExportTool()
         QVERIFY2(result.value(QStringLiteral("ok")).toBool(), qPrintable(errorCode(result)));
         const QString markdown = result.value(QStringLiteral("data")).toObject()
                                      .value(QStringLiteral("markdown")).toString();
-        QVERIFY2(markdown.contains(QStringLiteral("没有视频导出工具")),
+        QVERIFY2(markdown.contains(QStringLiteral("export.video")),
                  qPrintable(markdown));
-        QVERIFY2(markdown.contains(QStringLiteral("GUI")), qPrintable(markdown));
+        QVERIFY2(!markdown.contains(QStringLiteral("没有视频导出工具")),
+                 qPrintable(markdown));
     }
 }
 

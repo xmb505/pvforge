@@ -1,6 +1,7 @@
 #include "app/EditActions.h"
 #include "app/EditorSession.h"
 #include "app/TimelineAdapter.h"
+#include "mcp2/ExportSession.h"
 #include "model/Entity.h"
 #include "model/Project.h"
 #include "next/app/ProjectDocument.h"
@@ -38,6 +39,7 @@ private slots:
     void solverBoundaries();
     void trimKeepsRelativeFramesAndDropsOutOfRange();
     void timelineSnapshotUsesAbsoluteWholeFrames();
+    void mcpExportFrameProvidersAreWired();
 
 private:
     pvf::Uuid addEntity(const QString& name, int start, int end,
@@ -51,6 +53,35 @@ private:
     std::unique_ptr<QTemporaryDir> m_temp;
     std::unique_ptr<pvf::EditorSession> m_session;
 };
+
+// export.video renders video/HTML layers through providers the editor
+// installs.  Without this wiring an MCP export silently encoded render2
+// placeholder cards, so the handshake itself is asserted here (no decode, no
+// Chrome: the session is created lazily on the first frame request).
+void AppEditActionsTests::mcpExportFrameProvidersAreWired()
+{
+    const pvf::mcp2::ExportFrameProviderInstaller installer =
+        pvf::mcp2::exportFrameProviderInstaller();
+    QVERIFY2(installer, "EditorSession did not register an export frame installer");
+    QVERIFY(installer(0, 9, QSize()));
+
+    pvf::model::Project snapshot;
+    pvf::render2::FrameProvider video;
+    pvf::render2::FrameProvider html;
+    QVERIFY(pvf::mcp2::takeExportFrameProviders(&snapshot, &video, &html));
+    QVERIFY(video);
+    QVERIFY(html);
+    // The providers decode the project the editor just handed over.
+    QCOMPARE(snapshot.entities.size(), m_session->project().entities.size());
+    pvf::mcp2::clearInstalledExport();
+
+    // A GUI export of the same project owns the decoders; export.video must
+    // then be told "no snapshot" instead of opening a second set.
+    m_session->setExportFramesBusy([] { return true; });
+    QVERIFY(!installer(0, 9, QSize()));
+    QVERIFY(!pvf::mcp2::takeExportFrameProviders(&snapshot, &video, &html));
+    m_session->setExportFramesBusy(nullptr);
+}
 
 void AppEditActionsTests::initTestCase()
 {

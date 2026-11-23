@@ -2,7 +2,9 @@
 
 #include "EditActions.h"
 #include "anim/Anim.h"
+#include "mcp2/ExportSession.h"
 #include "mcp2/HttpServer.h"
+#include "next/app/MediaExportSessionFrameSource.h"
 #include "next/app/MediaServices.h"
 #include "next/app/PlaybackController.h"
 #include "next/app/ProjectDocument.h"
@@ -234,6 +236,7 @@ void EditorSession::startMcpServer()
     m_mcpService->setHtmlFrameProvider([this](const Uuid& uuid, double frame) {
         return m_media ? m_media->htmlFrameBlocking(uuid, frame) : QImage();
     });
+    installMcpExportFrameProviders();
     // Long batch tools run synchronously on the UI thread.  Pumping Qt events
     // at a checkpoint re-enters closeEvent / project switching and can destroy
     // this Service while execute() is still on the stack (issue #125).  The
@@ -298,8 +301,58 @@ bool EditorSession::toolCallInProgress() const
            && m_toolCallsInFlight->load(std::memory_order_relaxed) > 0;
 }
 
+void EditorSession::installMcpExportFrameProviders()
+{
+    // export.video asks for a snapshot of the project it is about to encode.
+    // The providers below decode full-resolution video and real HTML final
+    // frames, which is exactly what the GUI export uses; without them export2
+    // would encode render2 placeholder cards.
+    mcp2::setExportFrameProviderInstaller(
+        [this](int startFrame, int endFrame, QSize outputSize) {
+            Q_UNUSED(startFrame);
+            Q_UNUSED(endFrame);
+            return installExportFramesFor(outputSize);
+        });
+}
+
+bool EditorSession::installExportFramesFor(QSize outputSize)
+{
+    if (!m_document || !m_document->store())
+        return false;
+    if (m_exportFramesBusy && m_exportFramesBusy())
+        return false;
+
+    const model::Project& project = m_document->project();
+    QSize pixels = outputSize;
+    if (pixels.isEmpty())
+    {
+        pixels = QSize(std::max(1, project.settings.width),
+                       std::max(1, project.settings.height));
+    }
+    else
+    {
+        // export2 rounds odd sizes down to even; the HTML frames are rendered
+        // at the size that will actually be encoded.
+        pixels = QSize(std::max(2, pixels.width() & ~1),
+                       std::max(2, pixels.height() & ~1));
+    }
+
+    auto source = std::make_shared<next::MediaExportSessionFrameSource>(
+        project, m_document->assets(), m_appSettings, pixels);
+    next::ExportFrameProviders providers =
+        next::exportFrameProviders(source);
+    // The snapshot is a deep copy: the export encodes exactly the project the
+    // AI saw, even if the human edits while it runs.
+    mcp2::setInstalledExport(project, providers.video, providers.html);
+    m_mcpExportSource = std::move(source);
+    return true;
+}
+
 void EditorSession::stopMcpServer()
 {
+    mcp2::setExportFrameProviderInstaller(mcp2::ExportFrameProviderInstaller());
+    mcp2::clearInstalledExport();
+    m_mcpExportSource.reset();
     if (m_mcpServer)
         m_mcpServer->stop();
 

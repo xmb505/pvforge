@@ -123,6 +123,27 @@ QString normalizeOutputPath(const QJsonObject& args, Result* error)
     return directory.filePath(info.fileName());
 }
 
+// True when the exported range contains a video/HTML asset entity.  Images are
+// drawn from the asset store directly; only these two kinds need a frame
+// provider, so a vector/image-only project exports without one.
+bool rangeNeedsFrameProviders(const model::Project& project, int startFrame,
+                              int endFrame)
+{
+    for (auto it = project.entities.constBegin();
+         it != project.entities.constEnd(); ++it)
+    {
+        const model::Entity& entity = it.value();
+        if (entity.content.kind != ContentKind::Asset)
+            continue;
+        const AssetType type = entity.content.asset.type;
+        if (type != AssetType::Video && type != AssetType::Html)
+            continue;
+        if (entity.end >= startFrame && entity.start < endFrame)
+            return true;
+    }
+    return false;
+}
+
 QJsonObject jobJson(const ExportJobState& job)
 {
     const QJsonObject data{
@@ -250,6 +271,42 @@ Result exportVideo(Tx& tx, const QJsonObject& args)
     if (tx.stopped)
         return stoppedByHuman();
 
+    const QSize exportSize =
+        outputSize.isEmpty()
+            ? QSize(std::max(2, project.settings.width & ~1),
+                    std::max(2, project.settings.height & ~1))
+            : QSize(std::max(2, outputSize.width() & ~1),
+                    std::max(2, outputSize.height() & ~1));
+
+    // Frames come from the editor's MediaExportSession.  Ask the editor for a
+    // snapshot covering this range/size every time: providers left over from an
+    // earlier export decode a stale project and must never be reused.  An empty
+    // outputSize means "the project canvas" and is forwarded as such.
+    if (ExportFrameProviderInstaller installer = exportFrameProviderInstaller())
+        installer(startFrame, endFrame, outputSize);
+
+    model::Project exportProject = project;
+    render2::FrameProvider videoFrame;
+    render2::FrameProvider htmlFrame;
+    const bool providersReady =
+        takeExportFrameProviders(&exportProject, &videoFrame, &htmlFrame);
+    // The copies above own everything they need (the providers keep the
+    // editor's snapshot alive), so the process-wide installation can be
+    // dropped now: a stale one must never be reused by the next export.
+    clearInstalledExport();
+    if (!providersReady && rangeNeedsFrameProviders(project, startFrame, endFrame))
+    {
+        // Without providers render2 draws placeholder cards for video/HTML
+        // layers, so the encode would either fail on the first such frame or -
+        // worse - look like a finished video.
+        return failure(
+            QStringLiteral("not_available"),
+            QStringLiteral("没有可用的素材帧来源（编辑器未注入导出帧提供者）；"
+                           "此时导出只会得到占位图，请在 PVForge 窗口里导出视频"),
+            QJsonObject{{QStringLiteral("reason"),
+                         QStringLiteral("export_frame_providers_missing")}});
+    }
+
     std::shared_ptr<ExportJobState> job;
     {
         // Reuse the state exportJobRunning() just took the lock for: taking the
@@ -280,8 +337,8 @@ Result exportVideo(Tx& tx, const QJsonObject& args)
     options.outputFps = fps;
     options.crf = crf;
     options.overwrite = overwrite;
-    options.videoFrame = exportVideoFrameProvider();
-    options.htmlFrame = exportHtmlFrameProvider();
+    options.videoFrame = videoFrame;
+    options.htmlFrame = htmlFrame;
     options.progress = [job](int frame, int total, double eta) {
         job->framesWritten.store(frame, std::memory_order_relaxed);
         job->totalFrames.store(total, std::memory_order_relaxed);
@@ -289,17 +346,10 @@ Result exportVideo(Tx& tx, const QJsonObject& args)
         return !job->cancel.load(std::memory_order_relaxed);
     };
 
-    const QSize exportSize =
-        outputSize.isEmpty()
-            ? QSize(std::max(2, project.settings.width & ~1),
-                    std::max(2, project.settings.height & ~1))
-            : QSize(std::max(2, outputSize.width() & ~1),
-                    std::max(2, outputSize.height() & ~1));
-
     QElapsedTimer timer;
     timer.start();
     const export2::Result encoded =
-        export2::exportVideo(project, tx.store->assets(), options);
+        export2::exportVideo(exportProject, tx.store->assets(), options);
     job->running.store(false, std::memory_order_relaxed);
     job->finishedAt = QDateTime::currentMSecsSinceEpoch();
     job->ok = encoded.ok;

@@ -7,6 +7,7 @@
 #include "solver/Solver.h"
 
 #include <QHash>
+#include <QSize>
 #include <QString>
 #include <QStringList>
 
@@ -32,6 +33,7 @@ class MediaServices;
 class PlaybackController;
 class ProjectDocument;
 class WorkbenchServices;
+class MediaExportSessionFrameSource;
 } // namespace next
 
 namespace mcp2 {
@@ -126,6 +128,14 @@ public:
     // -1 when the segment cannot be solved.
     int solverStopFrame(const Uuid &entityUuid, const Uuid &solverId) const;
 
+    // While true, export.video will not build a frame snapshot: the GUI is
+    // already encoding this project through its own MediaExportSession and a
+    // second one would open a second decoder set and Chrome instance.
+    void setExportFramesBusy(std::function<bool()> busy)
+    {
+        m_exportFramesBusy = std::move(busy);
+    }
+
     // MCP endpoint.  The service and HTTP listener belong to the session and
     // are started when the project opens, stopped on close/switch.  The port
     // comes from AppSettings; the Bearer token is persisted by HttpServer.
@@ -199,6 +209,10 @@ private:
     explicit EditorSession(std::unique_ptr<next::ProjectDocument> document);
 
     void startMcpServer();
+    // Registers the export.video frame-provider installer with mcp2, so an MCP
+    // export renders real video/HTML frames instead of render2 placeholders.
+    void installMcpExportFrameProviders();
+    bool installExportFramesFor(QSize outputSize);
     // Blocks on the human confirmation dialog for an outside asset import.
     bool confirmExternalImport(const QString& path);
     // Coalesces re-warm requests into one queued call; a request that arrives
@@ -246,6 +260,11 @@ private:
     bool m_restartMcpPending = false;
     QString m_mcpError;
     std::function<void(mcp2::ViewState&)> m_viewStateExtras;
+    std::function<bool()> m_exportFramesBusy;
+    // Snapshot whose providers an MCP export is currently encoding.  export.video
+    // clears the installation when it finishes; this keeps the session (and its
+    // decoders) alive until then.
+    std::shared_ptr<next::MediaExportSessionFrameSource> m_mcpExportSource;
     bool m_humanEditingEnabled = true;
     // HTML prefetch debounce (README: docs/AI/HTML_PREFETCH_*).  Owned by the
     // session and parented to the document so a destroyed session cancels it.

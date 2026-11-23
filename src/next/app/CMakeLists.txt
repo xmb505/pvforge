@@ -76,6 +76,8 @@ add_library(pvf_next_services STATIC
     MediaServices.h
     MediaExportSession.cpp
     MediaExportSession.h
+    MediaExportSessionFrameSource.cpp
+    MediaExportSessionFrameSource.h
     WorkbenchServices.cpp
     WorkbenchServices.h
     PlaybackController.cpp
