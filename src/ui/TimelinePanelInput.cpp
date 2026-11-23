@@ -22,7 +22,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <utility>
 
 namespace pvf {
 
@@ -216,7 +215,7 @@ void TimelinePanel::hideEvent(QHideEvent* event)
     clearSnap();
     // Private timelines float over the main window, not inside this widget, so
     // hiding the timeline dock must explicitly take them down with it.
-    for (const QPointer<ClipPopup>& popup : std::as_const(m_popups))
+    for (ClipPopup* popup : m_popups)
         if (popup)
             popup->hide();
     QWidget::hideEvent(event);

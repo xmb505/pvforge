@@ -5,7 +5,6 @@
 
 #include <QHash>
 #include <QLineEdit>
-#include <QPointer>
 #include <QRect>
 #include <QSet>
 #include <QVector>
@@ -194,15 +193,6 @@ public:
     QString rowAssetHashForTest(int row) const;
     int currentFrameForTest() const { return m_frame; }
     int markerCountForTest() const { return int(m_snapshot.markers.size()); }
-    // Which marker a press in the ruler lands on ("" for none).
-    QString markerAtForTest(const QPoint& pos) const { return markerAt(pos); }
-    // Simulates the scratch-drag path without a real mouse move.
-    void beginMarkerDragForTest(const QString& id, int x)
-    {
-        beginMarkerDrag(id, x);
-    }
-    void updateMarkerDragForTest(int x) { updateMarkerDrag(x); }
-    void finishMarkerDragForTest() { finishMarkerDrag(); }
     int markerFrameForTest(int index) const;
     QRect markerRectForTest(int index) const { return markerRect(index); }
     int displayFrameForTest(int frame) const { return displayFrame(frame); }
@@ -595,13 +585,7 @@ private:
     bool m_altHeld = false;
     bool m_boxSelectClips = false;
 
-    // A popup is parented to the client area, not to this panel, so Qt may
-    // destroy it before the panel's own destructor runs.  QPointer nulls each
-    // entry when that happens, so no stale child pointer survives a deletion.
-    // Both the entry and the widget die at the same time: the popup clears its
-    // own entry from its destructor (TimelinePanelPopups.h), so the map never
-    // regrows around a key that only points at freed memory.
-    QHash<EntityId, QPointer<ClipPopup>> m_popups;
+    QHash<EntityId, ClipPopup*> m_popups;
 
     // Clip-first timeline: clips carry their entity names.
     static constexpr int kRowHeight = 30;

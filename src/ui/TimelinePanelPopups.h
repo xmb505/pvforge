@@ -111,8 +111,7 @@ private:
             m_panel->update();
         });
         connect(close, &QToolButton::clicked, this, [this] {
-            if (m_source)
-                m_source->removePopup(m_ownerId);
+            m_source->removePopup(m_ownerId);
             deleteLater();
         });
 
@@ -142,15 +141,6 @@ private:
     }
 
 public:
-    // The popup lives in the client area's child tree, which Qt tears down
-    // before the TimelinePanel that owns m_popups; drop the entry here so the
-    // panel never looks up a key whose QPointer already reads as null.
-    ~ClipPopup() override
-    {
-        if (m_source)
-            m_source->removePopup(m_ownerId);
-    }
-
     void syncGeometry()
     {
         const Entity* entity = m_source->entityById(m_ownerId);

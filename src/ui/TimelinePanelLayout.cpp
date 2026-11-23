@@ -637,12 +637,7 @@ QRect TimelinePanel::markerRect(int index) const
     const QFontMetrics metrics(font());
     const int markerWidth = std::max(
         10, std::min(140, metrics.horizontalAdvance(marker.title) + 12));
-    // A flag near the right edge would otherwise spill over the scroll bar and
-    // paint/hit over the scrollbar gutter; clamp it to the visible lane.
-    const int markerRight = std::min(x + 1 + markerWidth, right);
-    if (markerRight <= x)
-        return QRect();
-    return QRect(x + 1, kRulerHeight - 14, markerRight - (x + 1), 12);
+    return QRect(x + 1, kRulerHeight - 14, markerWidth, 12);
 }
 
 QRect TimelinePanel::clipButtonRect(const Entity& entity, int index) const
