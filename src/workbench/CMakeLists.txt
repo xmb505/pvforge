@@ -118,8 +118,8 @@ if(BUILD_TESTING)
         )
     endforeach()
 
-    # Decode-side guarantees: the painted pixel format of a hit and the
-    # deferred last-access writes.
+    # Decode-side guarantees: the painted pixel format of a hit, the deferred
+    # last-access writes and the memory-LRU-before-disk order.
     add_executable(pvf_workbench_cache_decode_tests
                    tests/WorkbenchCacheDecodeTests.cpp)
     target_link_libraries(pvf_workbench_cache_decode_tests
@@ -129,6 +129,7 @@ if(BUILD_TESTING)
         qoiHitIsPremultiplied
         webpHitIsPremultiplied
         hitsDeferLastAccessWrites
+        memoryHitDoesNotReadDisk
     )
 
     foreach(test_case IN LISTS PVF_WORKBENCH_CACHE_DECODE_TEST_CASES)
@@ -139,4 +140,10 @@ if(BUILD_TESTING)
             TIMEOUT 120
         )
     endforeach()
+
+    # Manual benchmark, not a CTest case: prints the decode cost table the
+    # "keep lookup() synchronous" decision rests on.  See tests/DecodeBench.cpp.
+    add_executable(pvf_workbench_decode_bench tests/DecodeBench.cpp)
+    target_link_libraries(pvf_workbench_decode_bench
+                          PRIVATE pvf_workbench Qt6::Gui)
 endif()

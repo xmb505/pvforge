@@ -257,6 +257,15 @@ QSize Cache::imageSize() const
     return d->options.targetSize;
 }
 
+// Decoding stays on the calling (UI) thread on purpose.  Measured with
+// tests/DecodeBench.cpp at 1280x720: a QOI hit costs 2.0 ms of codec work,
+// 0.03 ms of file read and 0.11 ms of format conversion; a WebP hit costs
+// 2.2 + 0.33 ms.  Playback is paced by PlaybackController's 1000/fps timer
+// (33 ms at 30 fps) while a painted frame costs ~5 ms, so a decode worker
+// lowers UI-thread CPU but leaves the frame rate on the timer.  Revisit when a
+// painted frame approaches the pacing interval (4K, raster/HTML-heavy, solver);
+// cheaper wins until then are a memory budget that holds the playing sequence
+// (a resident frame is served in ~0.02 ms) and a faster decoder.
 QImage Cache::lookup(int frame, const FrameMeta& current, bool* hit)
 {
     if (hit)
