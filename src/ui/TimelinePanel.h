@@ -229,6 +229,9 @@ public:
     // destroyed state.
     void detachFromSource();
 #ifdef PVFORGE_TEST_HOOKS
+    // A popup panel keeps its outer panel's address until teardown detaches
+    // it; null proves the detach ran while the outer panel was still alive.
+    TimelinePanel* sourcePanelForTest() const { return m_sourcePanel; }
     EntityId dropAssetForTest(const QMimeData& mime, int frame, int row = -1)
     {
         return dropAsset(mime, frame, row);

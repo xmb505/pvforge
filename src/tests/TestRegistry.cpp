@@ -40,6 +40,7 @@ Registry buildRegistry()
     registerTimelineTests(registry);
     registerTimelineMarkerRenameTests(registry);
     registerTimelineMarkerOverlapTests(registry);
+    registerTimelinePopupTeardownTests(registry);
     registerTimelineSecondsTests(registry);
     registerTimelineSnapTests(registry);
     registerTimelineEdgeSnapTests(registry);

@@ -46,6 +46,7 @@ void registerSolverTests(Registry& registry);
 void registerTimelineTests(Registry& registry);
 void registerTimelineMarkerRenameTests(Registry& registry);
 void registerTimelineMarkerOverlapTests(Registry& registry);
+void registerTimelinePopupTeardownTests(Registry& registry);
 void registerTimelineSecondsTests(Registry& registry);
 void registerTimelineSnapTests(Registry& registry);
 void registerTimelineEdgeSnapTests(Registry& registry);
