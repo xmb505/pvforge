@@ -325,6 +325,70 @@ void paintPlaceholder(QPainter& painter, const QRectF& rect,
     painter.restore();
 }
 
+QString placeholderLabel(const assets::AssetStore& store,
+                         const model::AssetContent& content)
+{
+    if (isAssetMissing(store, content))
+        return QStringLiteral("素材丢失");
+
+    switch (content.type)
+    {
+    case AssetType::Image:
+        return loadPicture(store, content.hash).isValid()
+                   ? QString()
+                   : QStringLiteral("素材丢失");
+    case AssetType::Video:
+        return QStringLiteral("视频");
+    case AssetType::Html:
+        return QStringLiteral("HTML");
+    case AssetType::Audio:
+        return {};
+    }
+    return {};
+}
+
+// Video and HTML assets degrade identically: provider frame -> entity
+// rectangle, otherwise the offline card (missing) or the pending placeholder
+// (present but undecoded).  Only the provider callback and the diagnostic kind
+// differ, so one branch serves both; the placeholder label still comes from
+// the same per-type mapping the public assetPlaceholderLabel() exposes.
+void paintFramedAsset(QPainter& painter, const model::Entity& entity,
+                      const model::AssetContent& asset,
+                      const assets::AssetStore& store, const Options& options,
+                      double projectFrame, const QString& kind)
+{
+    // Invoke the provider even for offline assets: previews rely on the
+    // callback contract and may warm caches, but a stale frame must not mask
+    // the missing-asset card.
+    const QImage frame = kind == QStringLiteral("HTML")
+                             ? (options.htmlFrame
+                                    ? options.htmlFrame(entity.uuid,
+                                                        projectFrame)
+                                    : QImage())
+                             : (options.videoFrame
+                                    ? options.videoFrame(entity.uuid,
+                                                         projectFrame)
+                                    : QImage());
+
+    // The proxy decoder returns 960 px frames while an export decodes the
+    // original size; scaling the texture into the metadata rectangle keeps both
+    // compositions identical.
+    const QRectF bounds = assetBounds(store, asset);
+    const bool missing = isAssetMissing(store, asset);
+    if (!missing && !frame.isNull())
+    {
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        painter.drawImage(bounds, frame);
+        return;
+    }
+
+    noteContentIssue(options, entity, kind, projectFrame);
+    if (missing)
+        paintMissingAssetCard(painter, bounds, asset);
+    else
+        paintPlaceholder(painter, bounds, placeholderLabel(store, asset));
+}
+
 void paintVector(QPainter& painter, const model::VectorContent& vector)
 {
     const QRectF rect = centeredRect(QSizeF(vector.width, vector.height));
@@ -437,68 +501,14 @@ void paintContent(QPainter& painter, const model::Entity& entity,
     }
 
     case AssetType::Video:
-    {
-        // Invoke the provider even for offline assets: previews rely on the
-        // callback contract and may warm caches, but a stale frame must not
-        // mask the missing-asset card.
-        const QImage frame = options.videoFrame
-                ? options.videoFrame(entity.uuid, projectFrame)
-                : QImage();
-        if (isAssetMissing(store, asset))
-        {
-            noteContentIssue(options, entity, QStringLiteral("视频"),
-                             projectFrame);
-            paintMissingAssetCard(painter, assetBounds(store, asset), asset);
-            return;
-        }
-
-        // The proxy decoder returns 960 px frames while an export decodes the
-        // original size; scaling the texture into the metadata rectangle keeps
-        // both compositions identical.
-        const QRectF bounds = assetBounds(store, asset);
-        if (!frame.isNull())
-        {
-            painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-            painter.drawImage(bounds, frame);
-        }
-        else
-        {
-            // The asset exists; the provider simply has no decoded frame yet.
-            noteContentIssue(options, entity, QStringLiteral("视频"),
-                             projectFrame);
-            paintPlaceholder(painter, bounds, assetPlaceholderLabel(store, asset));
-        }
+        paintFramedAsset(painter, entity, asset, store, options, projectFrame,
+                         QStringLiteral("视频"));
         return;
-    }
 
     case AssetType::Html:
-    {
-        const QImage frame = options.htmlFrame
-                ? options.htmlFrame(entity.uuid, projectFrame)
-                : QImage();
-        if (isAssetMissing(store, asset))
-        {
-            noteContentIssue(options, entity, QStringLiteral("HTML"),
-                             projectFrame);
-            paintMissingAssetCard(painter, assetBounds(store, asset), asset);
-            return;
-        }
-
-        const QRectF bounds = assetBounds(store, asset);
-        if (!frame.isNull())
-        {
-            painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-            painter.drawImage(bounds, frame);
-        }
-        else
-        {
-            // Asset present but Chrome has not produced a frame yet.
-            noteContentIssue(options, entity, QStringLiteral("HTML"),
-                             projectFrame);
-            paintPlaceholder(painter, bounds, assetPlaceholderLabel(store, asset));
-        }
+        paintFramedAsset(painter, entity, asset, store, options, projectFrame,
+                         QStringLiteral("HTML"));
         return;
-    }
     }
 }
 
@@ -728,23 +738,7 @@ QVector<Uuid> SceneWorld::physicsEntities(int projectFrame) const
 QString assetPlaceholderLabel(const assets::AssetStore& store,
                               const model::AssetContent& content)
 {
-    if (isAssetMissing(store, content))
-        return QStringLiteral("素材丢失");
-
-    switch (content.type)
-    {
-    case AssetType::Image:
-        return loadPicture(store, content.hash).isValid()
-                   ? QString()
-                   : QStringLiteral("素材丢失");
-    case AssetType::Video:
-        return QStringLiteral("视频");
-    case AssetType::Html:
-        return QStringLiteral("HTML");
-    case AssetType::Audio:
-        return {};
-    }
-    return {};
+    return placeholderLabel(store, content);
 }
 
 } // namespace pvf::render2

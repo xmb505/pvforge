@@ -13,6 +13,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSize>
+#include <QStringList>
 #include <QTemporaryDir>
 #include <QTextStream>
 #include <QVector>
@@ -1321,6 +1322,86 @@ void testVectorContentAnimationRenders()
                      .arg(shape100.width()));
 }
 
+// A Video or HTML entity whose stored asset really holds image content still
+// keeps its declared type: the image itself is never drawn (only the frame
+// provider paints Video/HTML), so the pending placeholder keeps the type
+// caption and the diagnostic keeps the type name.  The state is reachable by
+// editing asset.json's "type" by hand, which the store trusts until the asset
+// directory is reshaped.
+void testVideoAndHtmlPointingAtImageKeepsType()
+{
+    QTemporaryDir directory;
+    QImage source(20, 20, QImage::Format_ARGB32_Premultiplied);
+    source.fill(QColor(0, 255, 0));
+    const QString picture = directory.path() + QStringLiteral("/picture.png");
+    CHECK(source.save(picture));
+
+    assets::AssetStore store(directory.path());
+    QString error;
+    const auto imported = store.importFile(picture, &error);
+    CHECK(imported.has_value());
+    if (!imported)
+        return;
+
+    const AssetHash hash = imported->hash;
+    const QString asset_directory =
+        directory.path() + QStringLiteral("/assets/") + hash;
+    // An HTML asset only counts as present with a bundle entry in place.
+    CHECK(QDir().mkpath(asset_directory + QStringLiteral("/bundle")));
+    {
+        QFile entry(asset_directory + QStringLiteral("/bundle/index.html"));
+        CHECK(entry.open(QIODevice::WriteOnly));
+        entry.write("<html></html>");
+    }
+
+    const QVector<AssetType> types = {AssetType::Video, AssetType::Html};
+    for (const AssetType type : types)
+    {
+        const QString tag = type == AssetType::Video ? QStringLiteral("video")
+                                                     : QStringLiteral("html");
+        CHECK(writeAssetFiles(directory.path(), hash, tag, QByteArrayLiteral(""),
+                              20, 20));
+        // Put the image back as the stored content under the new type.
+        QDir(asset_directory).remove(QStringLiteral("content.png"));
+        CHECK(QFile::copy(picture, asset_directory
+                                      + QStringLiteral("/content.png")));
+
+        Project project = makeProject(320, 180);
+        Entity entity = makeAssetEntity(QStringLiteral("image-typed"), type,
+                                        hash);
+        entity.transform.x = 0.0;
+        entity.transform.y = 0.0;
+        add(project, entity);
+
+        QStringList issues;
+        render2::Options options;
+        options.videoFrame = [](const Uuid&, double) { return QImage(); };
+        options.htmlFrame = [](const Uuid&, double) { return QImage(); };
+        options.contentIssue = [&issues](const QString& message) {
+            issues.append(message);
+        };
+        render2::SceneWorld world(project, store);
+        anim::Cache cache;
+        const QImage image =
+            render2::renderFrame(project, store, options, world, cache);
+
+        // Present, so no offline card: the pending placeholder with the type
+        // caption instead, and exactly one type-named diagnostic.
+        CHECK(store.get(hash).has_value());
+        CHECK(store.get(hash)->type == type);
+        CHECK(countRedBorderPixels(image) == 0);
+        CHECK(hasBrightPixel(image, QRect(80, 40, 160, 100)));
+        CHECK(issues.size() == 1);
+        if (issues.size() == 1)
+            CHECK(issues.first().contains(type == AssetType::Video
+                                              ? QStringLiteral("视频实体")
+                                              : QStringLiteral("HTML实体")));
+        CHECK(render2::assetPlaceholderLabel(store, entity.content.asset)
+              == (type == AssetType::Video ? QStringLiteral("视频")
+                                           : QStringLiteral("HTML")));
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -1379,6 +1460,8 @@ int main(int argc, char** argv)
          testCollisionShapeUsesModelYUp},
         {QStringLiteral("vectorContentAnimationRenders"),
          testVectorContentAnimationRenders},
+        {QStringLiteral("videoAndHtmlPointingAtImageKeepsType"),
+         testVideoAndHtmlPointingAtImageKeepsType},
     };
 
     QString requested;
