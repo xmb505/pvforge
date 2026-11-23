@@ -574,7 +574,8 @@ bool flattenEntityTree(const EntityTreeNode& root,
     return flattenNode(root, entities, Uuid(), QStringLiteral("$"), error);
 }
 
-KeyframeSample staticEntitySample(const Entity& entity)
+KeyframeSample staticEntitySample(const Entity& entity,
+                                  const QJsonObject& htmlVarDefaults)
 {
     KeyframeSample sample;
     sample.x = entity.transform.x;
@@ -586,13 +587,16 @@ KeyframeSample staticEntitySample(const Entity& entity)
     sample.visible = entity.visible;
     sample.physicsInteract = entity.physicsInteract;
     sample.content = animationValues(entity.content);
+    sample.htmlVars = htmlVarDefaults;
     return sample;
 }
 
-KeyframeSample entitySampleAt(const Entity& entity, double relativeFrame)
+KeyframeSample entitySampleAt(const Entity& entity, double relativeFrame,
+                              const QJsonObject& htmlVarDefaults)
 {
-    return evaluateKeyframes(entity.keyframes, staticEntitySample(entity),
-                             relativeFrame);
+    return evaluateKeyframes(
+        entity.keyframes, staticEntitySample(entity, htmlVarDefaults),
+        relativeFrame);
 }
 
 bool isLastKeyframeInClip(const Entity& entity, int relativeFrame)

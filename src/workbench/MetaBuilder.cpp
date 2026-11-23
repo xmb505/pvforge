@@ -317,9 +317,9 @@ void writeAssetDetails(QDataStream& out, const model::Entity& entity, int frame,
     if (asset.type == AssetType::Html)
     {
         const QJsonObject metadata = stored ? stored->metadata : QJsonObject();
-        defaults = metadata.value(QStringLiteral("variables"))
-                       .toObject()
-                       .toVariantMap();
+        const QJsonObject declared =
+            metadata.value(QStringLiteral("variables")).toObject();
+        defaults = declared.toVariantMap();
 
         // Mirrors the request MediaServices builds for HtmlFrameService: the
         // entity-relative frame and time select the page state.  When the
@@ -337,9 +337,11 @@ void writeAssetDetails(QDataStream& out, const model::Entity& entity, int frame,
         // Whole-frame keyframes drive the declared numeric variables at the
         // entity-relative frame.  A page marked timeDependent=false still lets
         // the timeline drive those variables, so they are evaluated at the real
-        // relative frame, not the normalised render request frame.
+        // relative frame, not the normalised render request frame.  The
+        // manifest defaults are the sample fallback, so a variable the
+        // keyframe never mentions keeps its default value on screen.
         const model::KeyframeSample sample = model::entitySampleAt(
-            entity, double(localFrame));
+            entity, double(localFrame), declared);
         for (auto it = sample.htmlVars.constBegin();
              it != sample.htmlVars.constEnd(); ++it)
         {

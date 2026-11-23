@@ -176,6 +176,10 @@ public:
 #ifdef PVFORGE_TEST_HOOKS
     // Test accessors.
     QSize htmlRequestSizeForTest(const Uuid& entityUuid) const;
+    // The variables map makeHtmlRequest() would hand to the renderer, built
+    // without a browser so the manifest-default merge is testable here.
+    QVariantMap htmlRequestVarsForTest(const Uuid& entityUuid,
+                                       double projectFrame) const;
     html2::HtmlFrameService* htmlServiceForTest() const { return m_html.get(); }
     video2::VideoSequenceService* videoSequenceForTest(const AssetHash& hash) const;
     // True when projectHasHtml() sees HTML on the timeline or in the asset bin.

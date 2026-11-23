@@ -830,6 +830,21 @@ QSize MediaServices::htmlRequestSizeForTest(const Uuid& entityUuid) const
     const auto asset = m_document->assets().get(entity->content.asset.hash);
     return asset ? htmlRequestSize(*asset) : QSize();
 }
+
+QVariantMap MediaServices::htmlRequestVarsForTest(const Uuid& entityUuid,
+                                                  double projectFrame) const
+{
+    // Deliberately no browser: makeHtmlRequest() and the manifest merge run
+    // before any renderer is started, so this also guards the default merge on
+    // machines where Chrome cannot start.
+    const model::Entity* entity = findAssetEntity(entityUuid, AssetType::Html);
+    if (!entity || !m_document)
+        return {};
+    const auto asset = m_document->assets().get(entity->content.asset.hash);
+    if (!asset)
+        return {};
+    return makeHtmlRequest(*entity, *asset, projectFrame).vars;
+}
 #endif
 
 QSize MediaServices::htmlRequestSize(const assets::StoredAsset& asset) const
@@ -872,12 +887,14 @@ html2::FrameRequest MediaServices::makeHtmlRequest(const model::Entity& entity,
 
     // Metadata declares the variables (and their defaults); the whole-frame
     // keyframe sample overrides numeric variables at the entity-relative
-    // frame.  Non-number variables never enter a keyframe.
-    request.vars = asset.metadata.value(QStringLiteral("variables"))
-                       .toObject()
-                       .toVariantMap();
-    const model::KeyframeSample sample = model::entitySampleAt(
-        entity, projectFrame - entity.start);
+    // frame.  Non-number variables never enter a keyframe.  The defaults go in
+    // as the sample fallback too, so a keyframe that sets only some of the
+    // declared variables keeps the rest at their manifest value.
+    const QJsonObject declared =
+        asset.metadata.value(QStringLiteral("variables")).toObject();
+    request.vars = declared.toVariantMap();
+    const model::KeyframeSample sample =
+        model::entitySampleAt(entity, projectFrame - entity.start, declared);
     for (auto it = sample.htmlVars.constBegin();
          it != sample.htmlVars.constEnd(); ++it)
     {

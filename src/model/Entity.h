@@ -89,11 +89,19 @@ struct EntityTreeNode
 // Whole-frame sample at an entity-relative frame.  Empty keyframes fall back to
 // the static transform / visible / physicsInteract / content values.  `content`
 // holds the content animation defaults, so callers can apply it directly.
-KeyframeSample entitySampleAt(const Entity& entity, double relativeFrame);
+//
+// `htmlVarDefaults` are the numeric HTML variable defaults declared by the
+// asset's pvhtml.json manifest; they become `sample.htmlVars` for every
+// variable a keyframe does not override, so a keyframe that mentions only some
+// of the declared variables does not drop the rest.  Callers that do not know
+// the manifest (model-only code, tests) pass nothing and get the old behaviour.
+KeyframeSample entitySampleAt(const Entity& entity, double relativeFrame,
+                              const QJsonObject& htmlVarDefaults = {});
 
 // Static whole-frame values (no keyframes): the fallback used by
 // entitySampleAt() and the starting point for creating a new keyframe.
-KeyframeSample staticEntitySample(const Entity& entity);
+KeyframeSample staticEntitySample(const Entity& entity,
+                                  const QJsonObject& htmlVarDefaults = {});
 
 // True when the entity-relative frame holds at least one whole-frame keyframe
 // and no later keyframe exists.  This is the keyframe that may become a solver

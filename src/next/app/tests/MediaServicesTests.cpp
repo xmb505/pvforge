@@ -224,6 +224,7 @@ private slots:
     void htmlThumbnailDoesNotRestartAfterStop();
     void htmlThumbnailSharesOneRenderSize();
     void htmlVarsKeyframesDriveRenderedFrames();
+    void htmlVarsKeepManifestDefaults();
     void htmlProgressBundleFillIsMonotonic();
     void htmlExportFrameMatchesPreview();
 };
@@ -1193,6 +1194,70 @@ void MediaServicesTests::htmlVarsKeyframesDriveRenderedFrames()
     QVERIFY(!again.isNull());
     QCOMPARE(again.pixelColor(again.width() / 2, again.height() / 2).red(),
              red25);
+}
+
+// A keyframe that sets only some of the manifest's numeric variables must not
+// drop the others: the request the renderer receives carries every declared
+// variable.  This mirrors the simulated-entity path, where the whole-frame
+// sample used to start from an empty htmlVars map.
+void MediaServicesTests::htmlVarsKeepManifestDefaults()
+{
+    if (!gitAvailable())
+        QSKIP("git is unavailable");
+
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+
+    QString error;
+    auto document = makeDocument(temp.path() + QStringLiteral("/defaults.pvproj"),
+                                 &error);
+    QVERIFY2(document != nullptr, qPrintable(error));
+
+    // Two declared numeric variables, one non-number that never enters a
+    // keyframe and must still reach the page.
+    const QString bundle =
+        makeVariableBundle(temp.path() + QStringLiteral("/defaultsource"));
+    QVERIFY(!bundle.isEmpty());
+    const QString manifestPath =
+        QDir(bundle).filePath(QStringLiteral("pvhtml.json"));
+    const QByteArray manifest = R"JSON({
+  "entry": "index.html",
+  "logicalSize": { "width": 800, "height": 120 },
+  "timeDependent": false,
+  "variables": { "progress": 0.25, "intensity": 0.5, "label": "intro" }
+})JSON";
+    QVERIFY(writeTestFile(manifestPath, manifest));
+
+    const auto stored = document->assets().importPvhtml(bundle, &error);
+    QVERIFY2(stored.has_value(), qPrintable(error));
+
+    Entity entity = makeAssetEntity(AssetType::Html, stored->hash, 10, 0);
+    entity.end = 69;
+    Keyframe onlyProgress;
+    onlyProgress.frame = 0;
+    onlyProgress.htmlVars.insert(QStringLiteral("progress"), 0.75);
+    entity.keyframes = {onlyProgress};
+    document->mutableProject().entities.insert(entity.uuid, entity);
+
+    MediaServices media(document.get(), AppSettings());
+
+    // Entity-relative frame, exactly like the viewport/export path.
+    const QVariantMap vars = media.htmlRequestVarsForTest(entity.uuid, 10);
+    QCOMPARE(vars.value(QStringLiteral("progress")).toDouble(), 0.75);
+    QCOMPARE(vars.value(QStringLiteral("intensity")).toDouble(), 0.5);
+    QCOMPARE(vars.value(QStringLiteral("label")).toString(),
+             QStringLiteral("intro"));
+
+    // A frame outside the keyframes still keeps every default.
+    const QVariantMap later = media.htmlRequestVarsForTest(entity.uuid, 60);
+    QCOMPARE(later.value(QStringLiteral("progress")).toDouble(), 0.75);
+    QCOMPARE(later.value(QStringLiteral("intensity")).toDouble(), 0.5);
+
+    // No keyframes at all: the request carries the manifest as declared.
+    document->mutableProject().entities[entity.uuid].keyframes.clear();
+    const QVariantMap plain = media.htmlRequestVarsForTest(entity.uuid, 10);
+    QCOMPARE(plain.value(QStringLiteral("progress")).toDouble(), 0.25);
+    QCOMPARE(plain.value(QStringLiteral("intensity")).toDouble(), 0.5);
 }
 
 

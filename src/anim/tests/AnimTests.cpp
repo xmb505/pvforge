@@ -1219,6 +1219,70 @@ void testWholeFrameSample()
     CHECK_NEAR(entitySampleAt(entity, 50.0).x, 50.0, 1e-9);
 }
 
+// A manifest may declare more HTML variables than a keyframe mentions.  The
+// defaults passed by the render call sites must fill the rest, otherwise a
+// partially authored keyframe silently drops every other variable.
+void testHtmlVarDefaultsFromManifest()
+{
+    Entity entity = makeEntity(QStringLiteral("vars"), 0, 10);
+    entity.content.kind = ContentKind::Asset;
+    entity.content.asset.type = AssetType::Html;
+
+    QJsonObject declared;
+    declared.insert(QStringLiteral("progress"), 0.25);
+    declared.insert(QStringLiteral("intensity"), 0.5);
+    // Non-number variables never enter a sample; they stay with the page.
+    declared.insert(QStringLiteral("label"), QStringLiteral("intro"));
+
+    // The keyframe only sets `progress`; `intensity` must keep its default.
+    Keyframe key;
+    key.frame = 5;
+    key.htmlVars.insert(QStringLiteral("progress"), 1.0);
+    entity.keyframes = {key};
+
+    const KeyframeSample sampled = entitySampleAt(entity, 5.0, declared);
+    CHECK_NEAR(
+        sampled.htmlVars.value(QStringLiteral("progress")).toDouble(), 1.0,
+        1e-9);
+    CHECK_NEAR(
+        sampled.htmlVars.value(QStringLiteral("intensity")).toDouble(), 0.5,
+        1e-9);
+
+    // One keyframe: the defaults also hold before it.
+    const KeyframeSample before = entitySampleAt(entity, 0.0, declared);
+    CHECK_NEAR(
+        before.htmlVars.value(QStringLiteral("progress")).toDouble(), 1.0,
+        1e-9);
+    CHECK_NEAR(
+        before.htmlVars.value(QStringLiteral("intensity")).toDouble(), 0.5,
+        1e-9);
+
+    // Between two keys that both omit `intensity` it is interpolated against
+    // its own default, so it stays put instead of disappearing.
+    Keyframe later = key;
+    later.frame = 10;
+    later.htmlVars.insert(QStringLiteral("progress"), 3.0);
+    entity.keyframes = {key, later};
+    const KeyframeSample mid = entitySampleAt(entity, 7.5, declared);
+    CHECK_NEAR(mid.htmlVars.value(QStringLiteral("progress")).toDouble(), 2.0,
+               1e-9);
+    CHECK_NEAR(mid.htmlVars.value(QStringLiteral("intensity")).toDouble(), 0.5,
+               1e-9);
+
+    // No keyframes at all: the sample is exactly the declared defaults.
+    entity.keyframes.clear();
+    const KeyframeSample plain = entitySampleAt(entity, 3.0, declared);
+    CHECK_NEAR(
+        plain.htmlVars.value(QStringLiteral("progress")).toDouble(), 0.25,
+        1e-9);
+    CHECK_NEAR(
+        plain.htmlVars.value(QStringLiteral("intensity")).toDouble(), 0.5,
+        1e-9);
+
+    // Callers that pass no defaults keep their old empty map.
+    CHECK(entitySampleAt(entity, 3.0).htmlVars.isEmpty());
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -1227,6 +1291,7 @@ int main(int argc, char** argv)
 
     testNormalTracks();
     testWholeFrameSample();
+    testHtmlVarDefaultsFromManifest();
     testFractionalTracks();
     testPivotFormula();
     testGravitySegment();
