@@ -3,7 +3,7 @@
 # PVForge MCP 动画制作指南（给 AI 代理）
 
 > 目标读者：通过 MCP 操作 PVForge 的另一个 AI。  
-> 事实来源：当前代码（PR1 基线 `05c0324` + 本 PR 的 MCP 行为修正）。  
+> 事实来源：当前代码（main `8644cdf`，50 个 MCP 工具，含 `export.video`/`export.status`）。  
 > 与 `docs/human/` 冲突时以人类规范为准；本文档只描述如何用 MCP 做动画。
 
 ---
@@ -23,7 +23,8 @@
 7. 画面重叠的实体放在不同 row；同一父级同一 row 的闭区间不能重叠。
 8. 预览限流约 2 次/秒；渲染后用返回的 path 读取 PNG，不要自己猜路径。
 9. 最后必须用 entity.get / keyframes.get / preview.render_frame 自查，再向人类报告。
-10. 你没有导出工具；最终导出由人类在 PVForge GUI 里完成。
+10. 出片用 export.video（outputPath 必须绝对路径、.mp4/.mov）。区间含 video/html 图层时需要 PVForge 编辑器（GUI）开着提供真实素材帧；没有编辑器时这类区间直接报 not_available，不要重试。纯矢量/图片工程不需要编辑器。
+11. export.video 同步阻塞、同一进程只能跑一个；客户端先超时不算失败。导出只能事后用 export.status 查最近一个内存任务，PVForge 重启即丢失。
 ```
 
 ---
@@ -184,8 +185,18 @@ class PvForge:
 - 子实体范围必须落在父实体范围内。
 - `parentUuid` 为空 = 根实体；`space`：
   - `parent`（默认）：继承父级 transform；
-  - `canvas`：位置/旋转/缩放不继承父级，但父子关系/时间线仍存在。
+  - `canvas`：位置/旋转/缩放不继承父级（父级只当组织容器），但**仍然继承父级 `opacity`（相乘）**，`inheritVisibility=true` 时也继承 `visible`。
 - `followParentRange=true`：子实体区间必须始终等于直接父区间，单独 move/trim 会被拒绝。
+
+#### 2.3.1 私有时间线是父子绑定，不是容器
+
+私有时间线（`parentUuid` 非空）表示**子实体挂在父实体身上、transform 相对父级**：父级动，子级跟着动。
+
+- 怎么做：纸片人用躯干做父实体，头/四肢/道具作为子实体挂在它的私有时间线上，子实体的 `pivot` 设在关节（肩、肘、髋、膝）。只给父实体 K 躯干轨迹，四肢自然跟随；再单独给四肢 K 摆动。
+- 为什么：它解决的是「跟随」和「绕关节旋转」。子实体绕关节而不是绕自身中心转，肢体才不会脱臼，也不需要把父级每一帧的位移抄进子级。
+- 踩过的坑：把它当「容器」，把一堆互不相干的零件塞进同一个 `empty` 在私有时间线上做整体动画。所有零件被迫共享父级变换，任何单个零件想独立偏移都得反算父级矩阵；整体移动/缩放本来就应该直接对父实体或主时间线做，不需要私有时间线。
+
+负 row 只在私有时间线里有意义：`row < 0` 表示画在父实体所在层的**下层**（父实体先画负 row 子级，再画自己，最后画非负 row 子级）；主时间线实体必须 `row >= 0`。
 
 ### 2.4 实体内容：定义参数 vs 动画参数
 
@@ -245,7 +256,9 @@ class PvForge:
 - `frame/x/y/rotation/scaleX/scaleY/opacity/visible/physicsInteract` 必填；`opacity` 必须在 `0..1`。
 - `content` 必须包含该内容类型的**全部**动画参数；`image/video/html/camera/empty` 可省略或给 `{}`。
 - `htmlVars` 只接受有限数值；非数字变量不能进关键帧。
-- `easing` 是**左关键帧到下一关键帧**的缓动；最后一个关键帧的 easing 不使用。
+- `easing` 描述的是**本帧 → 下一帧**这一段，不是「上一帧 → 本帧」。最后一个关键帧的 easing 不使用。
+
+  **这是最容易搞错的一条。** 例：0 / 60 / 120 三个关键帧——0→60 用 0 帧的 easing，60→120 用 60 帧的 easing。想让标题「快速冲进来、慢慢停住」，`easeoutcubic` 要写在**入场段的起点帧**（0 帧），不是落点帧（60 帧）；写在 60 帧只会影响 60→120 的后半段。
 - `visible` / `physicsInteract` 是步骤值：取左侧关键帧，不做插值。
 - 第一个关键帧之前、最后一个关键帧之后保持首/尾值。
 - 关键帧按 frame 排序，重复帧会被拒绝。
@@ -306,7 +319,7 @@ easeinbounce/easeoutbounce/easeinoutbounce
 
 ## 3. 工具速查
 
-完整输入 schema 以 `tools/list` 或 `schema.get` 为准。下表是动画制作最常用的字段。
+共 **50** 个工具（`tools/list` 全量返回）。完整输入 schema 以 `tools/list` 或 `schema.get` 为准。下表是动画制作最常用的字段。
 
 ### 3.1 工程 / 视图
 
@@ -376,7 +389,24 @@ easeinbounce/easeoutbounce/easeinoutbounce
 |---|---|
 | `tools/list` | 所有工具 + JSON Schema |
 | `schema.get` | `topic=project/entity/keyframes/asset/markers/errors/solver/preview/view/all` |
-| `guide.get` | 内置 Markdown：`authoring/workflow/solver/preview/assets/examples` |
+| `guide.get` | 内置 Markdown：`authoring/workflow/solver/preview/export/assets/examples/pitfalls` |
+
+### 3.7 导出（`export.video` / `export.status`）
+
+| 工具 | 关键参数 | 说明 |
+|---|---|---|
+| `export.video` | `outputPath`（必填）、`startFrame`、`endFrame`、`cameraUuid`、`width`、`height`、`fps`、`crf`、`overwrite` | 编码 H.264/AAC 的 `.mp4`/`.mov`；同步阻塞，成功才返回 `state=done` |
+| `export.status` | `jobId`（可选，必须等于当前任务） | 只读；返回 `state`（`running`/`finished`）、`framesWritten`/`totalFrames`、`etaSeconds`、`ok`/`error`/`warnings` |
+
+限制与前提：
+
+- **需要编辑器窗口提供真实帧。** 视频/HTML 图层的帧由 PVForge 编辑器注入（`src/next/app/MediaExportSessionFrameSource.*`）。GUI 没开、或用的是独立 MCP 服务时，导出区间里只要含 video/html 实体就直接 `not_available`（`details.reason=export_frame_providers_missing`），不会编码占位图。纯矢量/图片工程不需要编辑器也能导出。
+- `outputPath` 必须是绝对路径、目录已存在、扩展名 `.mp4`/`.mov`（容器始终是 MP4 布局）；目标已存在时要 `overwrite: true`，否则 `conflict`（`details.reason=output_exists`）。
+- 摄像机：`cameraUuid` 省略时用 `view.state` 的活动摄像机，没有就 `invalid_argument`。默认导出整个摄像机区间；`startFrame`/`endFrame` 是闭区间，必须落在摄像机区间内且非空，越界报错不夹取。
+- `width`/`height` 1..8192（奇数向下取偶），只给一边时按工程宽高比推导；`fps` 默认工程 fps，只接受 1x/2x/4x；`crf` 0..51（默认 20）。
+- 同一进程同时只能有一个导出，第二个返回 `conflict`。工具调用是串行的，编码期间主线程被占住，其他请求不会被处理（客户端只会看到超时）；导出返回后才恢复响应。
+- 客户端超时（建议 20 秒）不代表失败：导出在服务端继续编码，完成后可以用 `export.status` 查最近任务并确认文件。失败或取消会删掉 `<outputPath>.part.mp4`，不留半成品。
+- `export.status` 只记**内存里最近一个任务**：新导出覆盖旧记录，PVForge 重启后返回 `not_available`（`jobId` 对不上则 `invalid_argument`）。它只读，不受预览限流和写权限影响，但仍要等服务端空闲才能处理。
 
 ---
 
@@ -444,7 +474,7 @@ png = pv.preview(60, width=640, height=360)
 - `entity.get(uuid, frame=关键帧)` 看 `evaluated`。
 - `keyframes.get` 看排序/数量/字段。
 - `preview.render_frame` 看构图。
-- 告诉人类：工程已保存为 git commits；最终导出请用 GUI。
+- 告诉人类：工程已保存为 git commits；需要成片就 `export.video`（编辑器开着时才拿得到 video/html 真实帧）。
 
 ---
 
@@ -661,9 +691,19 @@ window.addEventListener("pvforgeframe", event => {
 ```
 
 - `variables` 写**数字默认值**；关键帧 `htmlVars` 只能覆盖数值变量。
-- `timeDependent: true` 时每帧都可能不同；`false` 时缓存只渲染第 0 帧，不要用它做逐帧动画。
+- `timeDependent` 是缓存开关，直接决定播放流不流畅：
+  - `false`：宿主把请求的 `localFrame`/`time` 归一化成 0；只要 `htmlVars` 不变，整个片段**共享同一条缓存记录，每帧不重渲**。适合纯静态页、只用 CSS 动画、或只在页面加载时读一次 `vars` 的页面。
+  - `true`：页面输出随帧变化（读 `event.detail.time`/`frame`，或用关键帧 `htmlVars` 做动画——`htmlVars` 会逐帧插值）时必须设 `true`，宿主才会逐帧渲染并缓存。
+  - 踩过的坑：把静态页误标成 `true`，播放时每一帧都生成一条缓存记录。曾出现 11 个图层 × 299 帧 = 3289 条记录，打爆默认 256MB 内存缓存（`SettingsStore.h` 的 `htmlMemoryBytes`），播放卡顿、缓存被反复击穿。反过来，真在动的页面标 `false`，画面会冻结在 `time=0`。
 - 导入两步：先 `asset.import`（目录或 zip，`type` 可给 `html`），再 `entity.create`/`asset.assign`。
 - 需要 Chrome/Chromium；预览首次启动浏览器会慢几秒。
+
+**坐标系：页面按 `logicalSize` 设计，别假设 1px = 屏幕像素。**
+
+- 宿主按 `logicalSize` 确定版面，再按设置里的 `htmlScale`（HTML 分辨率系数，默认 0.5，可选 0.25/0.5/0.75/1.0，预览宽度还受 `htmlMaxWidth` 限制，默认 1280）渲染成位图；导出时按导出分辨率提高密度。最后这张位图缩放到工程坐标里的 `logicalSize` 矩形（该矩形再受实体 transform 控制）。
+- 所以 CSS 的 `px` 只是逻辑像素，会随预览/导出分辨率整体缩放。写死 `width: 640px` 再假设它等于 640 工程像素，换分辨率就会溢出或错位。
+- 怎么做：容器 `width:100%;height:100%`，尺寸用 `%`/`vmin`/`vmax`，字号用 `vmin`（如 `font-size: 12vmin`），绝对定位用百分比。
+- 踩过的坑：按 1920×1080 设计的页面塞进 320×320 的 `logicalSize`，固定 px 的元素会溢出或小到看不见；预览看着对、导出换分辨率又错位，就是 px 被当成了工程像素。
 
 ### 6.5 摄像机
 
@@ -746,7 +786,8 @@ pv.must("solver.create", {
 - [ ] 求解起点有普通整帧关键帧；显式区间内没有普通关键帧。
 - [ ] 至少预览 0 / 入场 / 高潮 / 出场 / end 五张图。
 - [ ] 预览限流已 sleep，错误已处理。
-- [ ] 最终导出交给人类 GUI。
+- [ ] HTML 静态页 `timeDependent=false`，真随时间变化的页面 `true`；素材只用相对单位。
+- [ ] 需要出片时用 `export.video`，并确认导出区间不含没有 provider 的 video/html 图层。
 
 ---
 
@@ -764,6 +805,9 @@ pv.must("solver.create", {
 | 素材导入 | `src/mcp2/AssetTools.cpp`、`src/assets/AssetStore.cpp` |
 | HTML 渲染协议 | `src/html2/PvhtmlRenderer.h`、`src/assets/Pvhtml.cpp` |
 | 预览渲染 | `src/mcp2/PreviewTools.cpp` |
+| 视频导出 | `src/mcp2/ExportTools.cpp`、`src/mcp2/ExportSession.cpp`、`src/export2/Export.cpp` |
+| 导出帧来源（编辑器） | `src/next/app/MediaExportSessionFrameSource.cpp`、`src/app/EditorSession.cpp` |
+| HTML 帧缓存 / timeDependent | `src/html2/HtmlFrameService.cpp`、`src/workbench/MetaBuilder.cpp` |
 | MCP HTTP/鉴权 | `src/mcp2/HttpServer.cpp`、`src/mcp2/EndpointFile.cpp` |
 | 摄像机取景 | `src/render2/Render.cpp`（`cameraView`） |
 | 渲染顺序/可见性 | `src/render2/RenderScene.cpp` |
