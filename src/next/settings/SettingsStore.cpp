@@ -9,6 +9,13 @@
 #include <cmath>
 #include <utility>
 
+#ifdef Q_OS_UNIX
+#include <unistd.h>
+#endif
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
+
 namespace pvf::next {
 
 namespace {
@@ -18,6 +25,14 @@ constexpr qint64 kGiB = 1024LL * 1024 * 1024;
 
 constexpr qint64 kMinMemoryBytes = 32 * kMiB;
 constexpr qint64 kMaxMemoryBytes = 4096 * kMiB;
+
+// Frame-cache memory budget adaptation.  A quarter of physical RAM is the
+// share the cache may hold by default; it is rounded down to 256 MiB so the
+// settings dialog shows a round number, and never goes below the old fixed
+// default (nor above kMaxMemoryBytes, the UI ceiling).
+constexpr qint64 kLegacyMemoryBytes = 256 * kMiB;
+constexpr qint64 kMemoryQuantumBytes = 256 * kMiB;
+constexpr qint64 kMemoryRamDivisor = 4;
 constexpr qint64 kMinDiskBytes = 1 * kGiB;
 constexpr qint64 kMaxDiskBytes = 64 * kGiB;
 
@@ -104,6 +119,31 @@ QVector<double> sanitizedSnapAngles(QVector<double> angles)
 }
 
 } // namespace
+
+qint64 physicalMemoryBytes()
+{
+#ifdef Q_OS_WIN
+    MEMORYSTATUSEX status{};
+    status.dwLength = sizeof(status);
+    if (GlobalMemoryStatusEx(&status))
+        return static_cast<qint64>(status.ullTotalPhys);
+#elif defined(Q_OS_UNIX)
+    const long pages = sysconf(_SC_PHYS_PAGES);
+    const long pageSize = sysconf(_SC_PAGE_SIZE);
+    if (pages > 0 && pageSize > 0)
+        return static_cast<qint64>(pages) * static_cast<qint64>(pageSize);
+#endif
+    return 0;
+}
+
+qint64 defaultWorkbenchCacheMemoryBytes(qint64 physicalBytes)
+{
+    if (physicalBytes <= 0)
+        return kLegacyMemoryBytes;
+    const qint64 quarter = physicalBytes / kMemoryRamDivisor;
+    const qint64 rounded = quarter / kMemoryQuantumBytes * kMemoryQuantumBytes;
+    return std::clamp(rounded, kLegacyMemoryBytes, kMaxMemoryBytes);
+}
 
 SettingsStore::SettingsStore(QString iniPath)
     : m_settings(iniPath.isEmpty()

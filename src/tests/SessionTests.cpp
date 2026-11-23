@@ -377,7 +377,11 @@ int settingsTest(QApplication& app)
                    && htmlScale->currentData().toDouble() == 0.5
                    && videoWidth->currentData().toInt() == 960
                    && workbenchScale->currentData().toInt() == 50
-                   && workbenchMemory->value() == 256
+                   // Adaptive default: a quarter of RAM, clamped to
+                   // [256 MiB, 4096 MiB], so assert the range not a machine
+                   // specific number.
+                   && workbenchMemory->value() >= 256
+                   && workbenchMemory->value() <= 4096
                    && workbenchWriter->currentData().toInt() == 2
                    && !workbenchStats->text().isEmpty()
                    && !htmlStats->text().isEmpty()

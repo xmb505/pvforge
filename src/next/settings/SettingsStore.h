@@ -6,6 +6,17 @@
 
 namespace pvf::next {
 
+// Physical RAM in bytes, or 0 when the platform does not report it.
+qint64 physicalMemoryBytes();
+
+// Default workbench frame-cache budget for a machine with `physicalBytes` of
+// RAM: a quarter of RAM rounded down to 256 MiB, clamped to [256 MiB,
+// 4096 MiB].  A 256 MiB budget held only ~70 whole 720p frames, so the second
+// playback pass re-decoded every frame (2.1 ms/frame); a quarter of RAM keeps
+// several hundred frames resident (~0.02 ms/frame).  Unknown or tiny RAM falls
+// back to the old fixed 256 MiB rather than eating into a tight machine.
+qint64 defaultWorkbenchCacheMemoryBytes(qint64 physicalBytes);
+
 // Persisted application-wide preferences for the new UI.  The defaults are the
 // values documented in docs/AI/ENTITY_MODEL.md: HTML cache 256 MB memory / 2 GB
 // disk, low-resolution preview at half the project resolution, a 3 s watchdog,
@@ -34,7 +45,10 @@ struct AppSettings
     int workbenchCacheScalePercent = 50;
     int workbenchCacheExpandPercent = 50;
     qint64 workbenchCacheDiskBytes = 8LL * 1024 * 1024 * 1024;
-    qint64 workbenchCacheMemoryBytes = 256LL * 1024 * 1024;
+    // Adaptive, see defaultWorkbenchCacheMemoryBytes().  The user can still
+    // override it in the cache page; the 4096 MiB ceiling is unchanged.
+    qint64 workbenchCacheMemoryBytes =
+        defaultWorkbenchCacheMemoryBytes(physicalMemoryBytes());
     // Background threads that encode playback raster misses (1..3).  Two
     // roughly cover a 30 fps 1280x720 miss stream; one falls behind.
     int workbenchCacheWriterThreads = 2;

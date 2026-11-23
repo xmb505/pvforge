@@ -75,6 +75,7 @@ private slots:
     void workbenchStoreRoundTrip();
     void workbenchStoreSanitizes();
     void workbenchMemoryMatchesUiRange();
+    void workbenchMemoryDefaultScalesWithRam();
     void editorSnapDefaults();
     void editorSnapRoundTrip();
 
@@ -295,7 +296,8 @@ void SettingsTests::workbenchDefaults()
     QCOMPARE(defaults.workbenchCacheScalePercent, 50);
     QCOMPARE(defaults.workbenchCacheExpandPercent, 50);
     QCOMPARE(defaults.workbenchCacheDiskBytes, 8 * kGiB);
-    QCOMPARE(defaults.workbenchCacheMemoryBytes, 256 * kMiB);
+    QCOMPARE(defaults.workbenchCacheMemoryBytes,
+             defaultWorkbenchCacheMemoryBytes(physicalMemoryBytes()));
     QCOMPARE(defaults.workbenchCacheWriterThreads, 2);
 
     QTemporaryDir temp;
@@ -410,7 +412,10 @@ void SettingsTests::workbenchMemoryMatchesUiRange()
 {
     // The cache page exposes the memory budget as a 32..4096 MB spin box; the
     // store keeps the same byte range and carries arbitrary MB values through.
-    QCOMPARE(AppSettings{}.workbenchCacheMemoryBytes, 256 * kMiB);
+    // The adaptive default also has to fit inside that range on any machine.
+    const qint64 liveDefault = AppSettings{}.workbenchCacheMemoryBytes;
+    QVERIFY(liveDefault >= 256 * kMiB);
+    QVERIFY(liveDefault <= 4096 * kMiB);
 
     const auto bytes = [](qint64 value) {
         AppSettings settings;
@@ -422,6 +427,36 @@ void SettingsTests::workbenchMemoryMatchesUiRange()
     QCOMPARE(bytes(513 * kMiB), 513 * kMiB);
     QCOMPARE(bytes(4096 * kMiB), 4096 * kMiB);
     QCOMPARE(bytes(4097 * kMiB), 4096 * kMiB);
+}
+
+void SettingsTests::workbenchMemoryDefaultScalesWithRam()
+{
+    // Default budget = physical RAM / 4 rounded down to 256 MiB, clamped to
+    // [256 MiB, 4096 MiB]; unknown or small RAM keeps the old 256 MiB default.
+    const auto budget = [](qint64 ram) {
+        return defaultWorkbenchCacheMemoryBytes(ram);
+    };
+    QCOMPARE(budget(0), 256 * kMiB);
+    QCOMPARE(budget(-1), 256 * kMiB);
+    QCOMPARE(budget(512 * kMiB), 256 * kMiB);
+    QCOMPARE(budget(1 * kGiB), 256 * kMiB);
+    QCOMPARE(budget(2 * kGiB), 512 * kMiB);
+    QCOMPARE(budget(4 * kGiB), 1024 * kMiB);
+    QCOMPARE(budget(8 * kGiB), 2048 * kMiB);
+    QCOMPARE(budget(16 * kGiB), 4096 * kMiB); // UI ceiling
+    QCOMPARE(budget(64 * kGiB), 4096 * kMiB);
+
+    // An 8 GiB machine is the common case: keep at least 300 whole 720p
+    // ARGB32 frames resident so a playback pass is a cache hit, not a decode.
+    constexpr qint64 kFrame720p = 1280LL * 720 * 4;
+    QVERIFY(budget(8 * kGiB) / kFrame720p >= 300);
+    QVERIFY(budget(8 * kGiB) % (256 * kMiB) == 0);
+
+    // What this machine actually gets stays inside the settings UI range.
+    const qint64 live = AppSettings{}.workbenchCacheMemoryBytes;
+    QCOMPARE(live, defaultWorkbenchCacheMemoryBytes(physicalMemoryBytes()));
+    QVERIFY(live >= 256 * kMiB);
+    QVERIFY(live <= 4096 * kMiB);
 }
 
 void SettingsTests::onboardingDefaultsToUnchecked()
