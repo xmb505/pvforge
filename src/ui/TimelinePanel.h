@@ -193,6 +193,8 @@ public:
     QString rowAssetHashForTest(int row) const;
     int currentFrameForTest() const { return m_frame; }
     int markerCountForTest() const { return int(m_snapshot.markers.size()); }
+    // Which marker a ruler press lands on ("" for none).
+    QString markerAtForTest(const QPoint& pos) const { return markerAt(pos); }
     int markerFrameForTest(int index) const;
     QRect markerRectForTest(int index) const { return markerRect(index); }
     int displayFrameForTest(int frame) const { return displayFrame(frame); }
@@ -221,6 +223,11 @@ public:
     void closeAllPopups();
     void syncPopups();
     void removePopup(EntityId ownerId);
+    // Breaks every popup's back-pointer to the outer panel.  Called from the
+    // panel destructor while the object is still alive, so a popup that Qt
+    // deletes later (client-area deleteChildren) can never call into half-
+    // destroyed state.
+    void detachFromSource();
 #ifdef PVFORGE_TEST_HOOKS
     EntityId dropAssetForTest(const QMimeData& mime, int frame, int row = -1)
     {

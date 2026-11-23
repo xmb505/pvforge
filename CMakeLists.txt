@@ -225,6 +225,7 @@ if(PVFORGE_BUILD_SELF_TESTS)
         src/tests/SolverTests.cpp
         src/tests/TimelineTests.cpp
         src/tests/TimelineMarkerRenameTests.cpp
+        src/tests/TimelineMarkerOverlapTests.cpp
         src/tests/TimelineSecondsTests.cpp
         src/tests/TimelineSnapTests.cpp
         src/tests/TimelineEdgeSnapTests.cpp
@@ -289,6 +290,7 @@ if(PVFORGE_BUILD_SELF_TESTS)
             timeline-split-test
             timeline-marker-test
             timeline-marker-rename-test
+            timeline-marker-overlap-test
             timeline-edit-e2e
             solver-ui-test
             solver-mini-preview-test
@@ -336,7 +338,8 @@ if(PVFORGE_BUILD_SELF_TESTS)
             timeline-snap-test
             timeline-edge-snap-test
             timeline-assets-test timeline-edit-test timeline-keys-test
-            timeline-split-test timeline-marker-test timeline-edit-e2e
+            timeline-split-test timeline-marker-test timeline-marker-overlap-test
+            timeline-edit-e2e
             solver-ui-test solver-mini-preview-test solver-preview-freeze-test
             gizmo-test inkscape-handles-test scale-link-test
             audio-gizmo-test

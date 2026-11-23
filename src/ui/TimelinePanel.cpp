@@ -126,6 +126,11 @@ void TimelinePanel::initPanel()
 
 TimelinePanel::~TimelinePanel()
 {
+    // Member objects (m_popups included) are still alive in the destructor
+    // body, but ~QWidget() runs deleteChildren afterwards, which can destroy
+    // the popups once the member map is already gone.  Disown them first so no
+    // popup can reach back into a dying panel.
+    detachFromSource();
     closeAllPopups();
 }
 

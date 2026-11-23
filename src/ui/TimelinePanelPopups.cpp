@@ -36,6 +36,20 @@ TimelinePanel* TimelinePanel::openPopup(EntityId ownerId)
     return popup->panel();
 }
 
+void TimelinePanel::detachFromSource()
+{
+    // Runs from ~TimelinePanel while this panel's own members, m_popups
+    // included, are still alive.  Clearing each popup's back-pointers first
+    // means the deleteChildren() that ~QWidget() runs afterwards cannot lead a
+    // popup back into a member that is already gone.
+    for (ClipPopup* popup : m_popups)
+    {
+        if (popup)
+            popup->detachFromSource();
+    }
+    m_popups.clear();
+}
+
 void TimelinePanel::closeAllPopups()
 {
     const auto popups = m_popups;
@@ -44,6 +58,9 @@ void TimelinePanel::closeAllPopups()
     {
         if (!popup)
             continue;
+        // Disown before closing the nested panels: a nested popup may reach
+        // its source panel further down this very list.
+        popup->detachFromSource();
         if (popup->panel())
             popup->panel()->closeAllPopups();
         popup->hide();

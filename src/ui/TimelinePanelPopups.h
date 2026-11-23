@@ -111,7 +111,10 @@ private:
             m_panel->update();
         });
         connect(close, &QToolButton::clicked, this, [this] {
-            m_source->removePopup(m_ownerId);
+            // Hide + deleteLater() is deferred, but the panel's entry must go
+            // now or it would point at a soon-to-be-freed widget.  The hook
+            // clears both back-pointers, so the destructor has nothing to do.
+            detachFromSource();
             deleteLater();
         });
 
@@ -141,6 +144,21 @@ private:
     }
 
 public:
+    // Called just before a popup is torn down by the code that knows it is
+    // going away (close button, client-area teardown, the panel destructor).
+    // It must never be invoked from a C++ destructor of this widget: C++ tears
+    // the derived class down before its QWidget base, so ~TimelinePanel() has
+    // already dropped m_popups by the time deleteChildren destroys a popup.
+    // Every caller here runs while both objects are still live.
+    void detachFromSource()
+    {
+        if (m_panel)
+            m_panel->m_sourcePanel = nullptr;
+        if (m_source)
+            m_source->removePopup(m_ownerId);
+        m_source = nullptr;
+    }
+
     void syncGeometry()
     {
         const Entity* entity = m_source->entityById(m_ownerId);
