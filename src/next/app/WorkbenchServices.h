@@ -27,10 +27,13 @@ namespace pvf::next {
 
 class ProjectDocument;
 
-// Progress of an explicitly requested cache pass.  `done` counts frames that
-// need no further work (meta hit, cached, or skipped for missing media); a
-// frame held for a pending HTML render is retried instead of being counted
-// twice.  Nothing starts this pass automatically.
+// Progress of a cache pass.  `done` counts frames that need no further work
+// (meta hit, cached, or skipped for missing media); a frame held for a pending
+// HTML render is retried instead of being counted twice.  Nothing in
+// production starts such a pass today: the on-demand path (lookup()/store())
+// is the only cache writer, so the struct is only read by the scan regression
+// tests.  It stays as is so wiring the pass up (or deleting it) stays a single
+// edit.
 struct WorkbenchPrewarmProgress
 {
     bool scanning = false;
@@ -54,18 +57,24 @@ struct WorkbenchPrewarmProgress
 // not scan anything, and the cache directory is created by the first store.
 // Returning to a frame later is a plain meta hit.
 //
-// startScanNow() remains available for an explicit "cache all"/"cache to
-// playhead" command (and for tests).  It runs on the UI thread with a 20 ms
-// QTimer because the render providers (video sequences and the HTML frontend)
-// belong to the UI thread.  One frame is built and rendered per tick; frames
-// whose meta already matches are skipped without rendering.
+// startScanNow() is NOT wired into production: no menu, toolbar, MCP tool or
+// panel calls it (only WorkbenchIntegrationTests.cpp does), because the user
+// requirements make frame caching on demand only and leave the "cache all /
+// cache to playhead / rescan" commands as an optional, currently absent entry.
+// It stays as a self-contained UI-thread port so that adding that command is a
+// single connect() instead of a rewrite: it runs on a 20 ms QTimer because the
+// render providers (video sequences and the HTML frontend) belong to the UI
+// thread.  One frame is built and rendered per tick; frames whose meta already
+// matches are skipped without rendering.
 //
 // A scan frame containing an HTML/video asset whose provider returns an empty
 // image is never stored: render2 drew a placeholder and caching that would
 // poison the frame.  For HTML the pass holds the frame and retries after
-// MediaServices emits htmlFrameReady (notifyHtmlFrameReady), so every HTML
-// frame gets a real picture in the first pass.  Missing video frames are
-// skipped and picked up by the next manual pass.
+// MediaServices emits htmlFrameReady (notifyHtmlFrameReady is the only
+// consumer of that signal inside this class; the viewport and the asset
+// library listen to it on their own), so every HTML frame gets a real picture
+// in the first pass.  Missing video frames are skipped and picked up by the
+// next manual pass.
 class WorkbenchServices : public QObject
 {
     Q_OBJECT
@@ -140,8 +149,12 @@ public:
     // cannot make progress).
     bool waitForPendingStores(int timeoutMs);
 
-    // Explicit cache pass.  Nothing calls these automatically: they back the
-    // optional "cache all", "cache to playhead" and "rescan" commands.
+    // Explicit cache pass.  No production code calls these yet; they back the
+    // optional "cache all", "cache to playhead" and "rescan" commands that the
+    // user requirements keep as explicit operations.  Wiring them up means
+    // adding the command that calls startScanNow()/cancelScan() and a listener
+    // for MediaServices::htmlFrameReady -> notifyHtmlFrameReady(); nothing else
+    // has to change.
     // startScanNow() runs from startFrame to endFrame; endFrame < 0 means the
     // last frame of project content.
     void startScanNow(int startFrame = 0, int endFrame = -1);
@@ -154,7 +167,9 @@ public:
     bool playbackActive() const { return m_playbackActive; }
 
     // Called when MediaServices finished an asynchronous HTML frame.  Releases
-    // a scan frame held waiting for HTML.
+    // a scan frame held waiting for HTML.  Production has no connection to
+    // MediaServices::htmlFrameReady (see EditorSession::workbench(), which only
+    // wires the htmlPending predicate).
     void notifyHtmlFrameReady();
 
     // Removes every cached frame of every camera and render signature under
@@ -186,11 +201,16 @@ public:
     // Test accessors required by the shell tests.
     workbench::CacheStats workbenchStatsForTest() const { return stats(); }
     QString workbenchCacheDirForTest() const { return cacheDirectory(); }
+    // Scan status only: the scan port is not reachable from production code, so
+    // the scan regression tests are the sole readers of progress().
     WorkbenchPrewarmProgress prewarmProgressForTest() const { return progress(); }
     QImage lookupForTest(int frame, const Uuid& cameraUuid = Uuid());
     // Builds the meta exactly as lookup()/store() do, without requiring an
     // existing cache directory.
     workbench::FrameMeta buildMetaForTest(int frame);
+    // Enters the production HTML-wait timeout slot (normally the single-shot
+    // kHtmlWaitMs timer) so the scan tests do not wait 3 s.
+    bool htmlWaitExpiredForTest();
 #endif
 
 private:

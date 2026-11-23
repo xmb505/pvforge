@@ -291,6 +291,8 @@ private slots:
     void cacheSurvivesReopen();
     void disabledCacheDoesNotLookupOrStore();
     void htmlMissIsNotCached();
+    void scanHoldsFrameWhileHtmlPending();
+    void cancelScanStopsPass();
     void clearAllRemovesEveryCameraDirectory();
     void playbackPausesAndResumesScan();
     void cacheToPlayheadLimitsRange();
@@ -603,6 +605,139 @@ void WorkbenchIntegrationTest::htmlMissIsNotCached()
     QCOMPARE(progress.skipped, kLastFrame + 1);
     QCOMPARE(progress.cached, 0);
     QCOMPARE(services.stats().entries, 0);
+}
+
+// The scan port is not reachable from production code, but its HTML hand-off
+// is the only consumer of the htmlPending predicate inside WorkbenchServices:
+// a frame whose HTML render is still in flight must be held and retried after
+// notifyHtmlFrameReady() instead of being written as render2's placeholder.
+void WorkbenchIntegrationTest::scanHoldsFrameWhileHtmlPending()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+
+    QString error;
+    auto document = createProject(temp.path() + QStringLiteral("/hold.pvproj"),
+                                  &error);
+    QVERIFY2(document != nullptr, qPrintable(error));
+    const AssetHash hash =
+        writeHtmlAsset(document.get(), QStringLiteral("Html"));
+    QVERIFY(!hash.isEmpty());
+    addHtmlEntity(document.get(), hash);
+
+    WorkbenchServices::Providers providers;
+    int htmlRequests = 0;
+    bool answeredFromSignal = false;
+    int answeredRequests = -1;
+    providers.htmlFrame = [&htmlRequests, &answeredFromSignal,
+                           &answeredRequests](const Uuid&, double) {
+        ++htmlRequests;
+        if (!answeredFromSignal)
+            return QImage();
+        if (answeredRequests < 0)
+            answeredRequests = htmlRequests;
+        QImage image(8, 8, QImage::Format_ARGB32_Premultiplied);
+        image.fill(QColor(0, 0, 255));
+        return image;
+    };
+    providers.htmlPending = [&htmlRequests] { return htmlRequests == 1; };
+
+    WorkbenchServices services(document.get(), AppSettings{}, Uuid(),
+                               providers);
+    QVERIFY(services.cacheValid());
+
+    services.startScanNow();
+    // Frame 0 was rendered, saw the placeholder and stopped on the HTML wait.
+    QTRY_COMPARE(services.prewarmProgressForTest().waitingForHtml, true);
+    QVERIFY(services.prewarmProgressForTest().scanning);
+    QCOMPARE(services.prewarmProgressForTest().done, 0);
+    QCOMPARE(htmlRequests, 1);
+    QCOMPARE(services.stats().entries, 0);
+
+    // No timer tick may slip through while the frame is held.
+    const int held = services.prewarmProgressForTest().done;
+    QTest::qWait(150);
+    QCOMPARE(services.prewarmProgressForTest().done, held);
+    QCOMPARE(htmlRequests, 1);
+
+    // The renderer answers: the held frame is rendered again and stored.
+    answeredFromSignal = true;
+    services.notifyHtmlFrameReady();
+    QCOMPARE(services.prewarmProgressForTest().waitingForHtml, false);
+    QTRY_VERIFY_WITH_TIMEOUT(!services.prewarmProgressForTest().scanning,
+                             15000);
+    const WorkbenchPrewarmProgress progress = services.prewarmProgressForTest();
+    QCOMPARE(progress.done, kLastFrame + 1);
+    QCOMPARE(progress.skipped, 0);
+    QCOMPARE(progress.failed, 0);
+    // Every scanned frame rendered (the HTML picture is composited per frame,
+    // so the HTML entity's meta flags raster content and nothing is a meta
+    // hit); the point of the assertion is that each frame got a real picture.
+    QCOMPARE(progress.cached, kLastFrame + 1);
+    QCOMPARE(progress.hits, 0);
+    QVERIFY(answeredRequests > 0);
+    QCOMPARE(services.stats().entries, progress.cached);
+    for (int frame = 0; frame <= kLastFrame; ++frame)
+        QVERIFY2(!services.lookupForTest(frame, Uuid()).isNull(),
+                 qPrintable(
+                     QStringLiteral("frame %1 is not cached").arg(frame)));
+}
+
+// The HTML wait must end even if the renderer never answers: the timeout skips
+// the held frame once and the rest of the pass skips HTML misses without
+// stalling, while cancelScan() returns the port to idle.
+void WorkbenchIntegrationTest::cancelScanStopsPass()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+
+    QString error;
+    auto document = createProject(temp.path() + QStringLiteral("/stop.pvproj"),
+                                  &error);
+    QVERIFY2(document != nullptr, qPrintable(error));
+    const AssetHash hash =
+        writeHtmlAsset(document.get(), QStringLiteral("Html"));
+    QVERIFY(!hash.isEmpty());
+    addHtmlEntity(document.get(), hash);
+
+    WorkbenchServices::Providers providers;
+    int htmlRequests = 0;
+    providers.htmlFrame = [&htmlRequests](const Uuid&, double) {
+        ++htmlRequests;
+        return QImage();
+    };
+    providers.htmlPending = [] { return true; };
+
+    WorkbenchServices services(document.get(), AppSettings{}, Uuid(),
+                               providers);
+    services.startScanNow();
+    QTRY_COMPARE(services.prewarmProgressForTest().waitingForHtml, true);
+
+    // The 3 s production timeout, entered through its own slot.
+    services.htmlWaitExpiredForTest();
+    QCOMPARE(services.prewarmProgressForTest().waitingForHtml, false);
+    QTRY_VERIFY_WITH_TIMEOUT(!services.prewarmProgressForTest().scanning,
+                             15000);
+    const WorkbenchPrewarmProgress progress = services.prewarmProgressForTest();
+    QCOMPARE(progress.done, kLastFrame + 1);
+    QCOMPARE(progress.skipped, kLastFrame + 1);
+    QCOMPARE(progress.cached, 0);
+    QCOMPARE(services.stats().entries, 0);
+    // render2 asked for the HTML frame once per scanned frame; the wait never
+    // advanced the cursor, then the timeout disabled further waits.
+    QCOMPARE(htmlRequests, kLastFrame + 1);
+
+    // A pass cancelled before it finishes freezes the counters.
+    services.startScanNow();
+    QVERIFY(services.prewarmProgressForTest().scanning);
+    services.cancelScan();
+    const WorkbenchPrewarmProgress stopped = services.prewarmProgressForTest();
+    QVERIFY(!stopped.scanning);
+    QVERIFY(!stopped.paused);
+    QVERIFY(!stopped.waitingForHtml);
+    QTest::qWait(150);
+    QCOMPARE(services.prewarmProgressForTest().done, stopped.done);
+    QCOMPARE(services.prewarmProgressForTest().frame, stopped.frame);
 }
 
 void WorkbenchIntegrationTest::clearAllRemovesEveryCameraDirectory()

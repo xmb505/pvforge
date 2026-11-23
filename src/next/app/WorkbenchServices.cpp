@@ -533,6 +533,19 @@ void WorkbenchServices::cancelScan()
     m_progress.paused = false;
 }
 
+#ifdef PVFORGE_TEST_HOOKS
+// The scan port is deliberately unwired in production (see the class comment in
+// WorkbenchServices.h).  This hook reaches the timeout slot the single-shot
+// kHtmlWaitMs timer normally calls, so the scan tests do not wait 3 s; keeping
+// it here (rather than sleeping in the test) also proves the slot is the only
+// way a held frame is released on timeout.
+bool WorkbenchServices::htmlWaitExpiredForTest()
+{
+    onHtmlWaitTimeout();
+    return m_progress.scanning;
+}
+#endif
+
 void WorkbenchServices::setPlaybackActive(bool active)
 {
     if (m_playbackActive == active)
