@@ -42,12 +42,16 @@ void TimelinePanel::detachFromSource()
     // included, are still alive.  Clearing each popup's back-pointers first
     // means the deleteChildren() that ~QWidget() runs afterwards cannot lead a
     // popup back into a member that is already gone.
-    for (ClipPopup* popup : m_popups)
+    //
+    // Iterate over a copy: detachFromSource() calls removePopup(), which
+    // erases from m_popups and would invalidate a live iterator.
+    const auto popups = m_popups;
+    m_popups.clear();
+    for (ClipPopup* popup : popups)
     {
         if (popup)
             popup->detachFromSource();
     }
-    m_popups.clear();
 }
 
 void TimelinePanel::closeAllPopups()

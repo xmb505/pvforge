@@ -130,7 +130,6 @@ TimelinePanel::~TimelinePanel()
     // body, but ~QWidget() runs deleteChildren afterwards, which can destroy
     // the popups once the member map is already gone.  Disown them first so no
     // popup can reach back into a dying panel.
-    detachFromSource();
     closeAllPopups();
 }
 
