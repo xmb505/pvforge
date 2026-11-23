@@ -5,6 +5,7 @@
 
 #include "gizmo/Gizmo.h"
 #include "model/Entity.h"
+#include "solver/SolverInternal.h"
 
 #include <QColor>
 #include <QCursor>

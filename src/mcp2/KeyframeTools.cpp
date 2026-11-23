@@ -1,4 +1,4 @@
-#include "mcp2/Internal.h"
+#include "mcp2/EntityToolsInternal.h"
 #include "mcp2/KeyframePayload.h"
 
 #include "anim/Anim.h"
@@ -16,8 +16,9 @@ namespace pvf::mcp2::detail {
 
 namespace {
 
+using entity::kPi;
+
 constexpr int kMaxBatch = 200;
-constexpr double kPi = 3.14159265358979323846;
 
 // The whole-frame evaluation used as the base of keyframes.upsert: ordinary
 // keyframe interpolation plus the instantaneous pose of an active solver

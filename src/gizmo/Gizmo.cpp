@@ -1,5 +1,7 @@
 #include "Gizmo.h"
 
+#include "solver/SolverInternal.h"
+
 #include <QtMath>
 
 #include <algorithm>
@@ -10,11 +12,7 @@ namespace {
 
 QPointF rotateVector(QPointF vector, double degrees)
 {
-    const double radians = qDegreesToRadians(degrees);
-    const double cosine = std::cos(radians);
-    const double sine = std::sin(radians);
-    return QPointF(vector.x() * cosine - vector.y() * sine,
-                   vector.x() * sine + vector.y() * cosine);
+    return solver::detail::rotatePoint(vector, degrees);
 }
 
 QPointF localCorner(const Bounds& bounds, Handle handle)

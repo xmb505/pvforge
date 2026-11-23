@@ -102,20 +102,13 @@ public:
     bool replaceAssetForTest(const QString& uuid, const QString& hash,
                              QString* error = nullptr);
 #endif
-    EntityId importImageFile(const QString& path);
     void goToFrame(int frame) { setFrame(frame); }
     int currentFrame() const { return m_frame; }
     void togglePlayback();
 #ifdef PVFORGE_TEST_HOOKS
     void setSelectedEntityForTest(EntityId id) { setSelectedEntity(id); }
-    void applyPivotForTest(EntityId id, double ax, double ay) { applyPivot(id, ax, ay); }
-    void applyCameraForTest(EntityId id, double x, double y, double scale, double rotation)
-    {
-        applyCamera(id, x, y, scale, rotation);
-    }
     EntityId selectedEntityForTest() const { return m_selected; }
     int currentFrameForTest() const { return m_frame; }
-    void pasteEntityForTest() { pasteEntity(); }
     void autoSaveNowForTest();
     void reloadAutosaveSettingsForTest();
     bool autosaveActiveForTest() const;
@@ -182,7 +175,6 @@ public:
     bool updateSceneForTest(const QString& id, const QString& name, int startFrame,
                             int endFrame, const QColor& color,
                             const QString& note, QString* error = nullptr);
-    bool removeSceneForTest(const QString& id);
     bool setSceneRetiredForTest(const QString& id, bool retired);
     QString addAnnotationForTest(int frame, const QString& title,
                                  const QString& note = QString(),
@@ -203,9 +195,6 @@ private:
     void setFrame(int frame);
     // Referenced by the inline test hooks above; kept even with no other caller.
     void setSelectedEntity(EntityId id);
-    void applyPivot(EntityId id, double ax, double ay);
-    void applyCamera(EntityId id, double x, double y, double scale, double rotation);
-    void pasteEntity();
     void replaceSessionAssetFromDialog(const QString& uuid);
 
     void refreshAll();

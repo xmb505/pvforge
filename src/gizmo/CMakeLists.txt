@@ -8,12 +8,17 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui)
 
+if(NOT TARGET pvf_solver)
+    add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../solver
+                     ${CMAKE_CURRENT_BINARY_DIR}/solver_dep)
+endif()
+
 add_library(pvf_gizmo STATIC
     Gizmo.cpp
 )
 
 target_include_directories(pvf_gizmo PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
-target_link_libraries(pvf_gizmo PUBLIC Qt6::Core Qt6::Gui)
+target_link_libraries(pvf_gizmo PUBLIC Qt6::Core Qt6::Gui pvf_solver)
 target_compile_features(pvf_gizmo PUBLIC cxx_std_20)
 
 include(CTest)

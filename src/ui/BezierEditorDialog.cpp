@@ -20,7 +20,7 @@ namespace pvf {
 
 namespace {
 
-QPointF bezierPoint(const EasingSpec& spec, double t)
+QPointF bezierPoint(const model::EasingSpec& spec, double t)
 {
     const double u = 1.0 - t;
     const double x = 3.0 * u * u * t * spec.inX + 3.0 * u * t * t * spec.outX
@@ -35,7 +35,7 @@ QPointF bezierPoint(const EasingSpec& spec, double t)
 class BezierGraph : public QWidget
 {
 public:
-    BezierGraph(const EasingSpec& spec, std::function<void(const EasingSpec&)> changed,
+    BezierGraph(const model::EasingSpec& spec, std::function<void(const model::EasingSpec&)> changed,
                 QWidget* parent = nullptr)
         : QWidget(parent)
         , m_spec(spec)
@@ -45,7 +45,7 @@ public:
         setMouseTracking(true);
     }
 
-    void setSpec(const EasingSpec& spec)
+    void setSpec(const model::EasingSpec& spec)
     {
         m_spec = spec;
         update();
@@ -122,7 +122,7 @@ protected:
         if (m_drag == Handle::None)
             return;
         const QPointF unit = screenToUnit(graphRect(), event->position());
-        EasingSpec spec = m_spec;
+        model::EasingSpec spec = m_spec;
         if (m_drag == Handle::In)
         {
             spec.inX = unit.x();
@@ -182,28 +182,28 @@ private:
                                   2.0));
     }
 
-    EasingSpec m_spec;
-    std::function<void(const EasingSpec&)> m_changed;
+    model::EasingSpec m_spec;
+    std::function<void(const model::EasingSpec&)> m_changed;
     Handle m_drag = Handle::None;
 
 public:
     bool m_sync = false;
 };
 
-BezierEditorDialog::BezierEditorDialog(const EasingSpec& spec, QWidget* parent)
+BezierEditorDialog::BezierEditorDialog(const model::EasingSpec& spec, QWidget* parent)
     : QDialog(parent)
     , m_spec(spec)
 {
     setWindowTitle(QStringLiteral("关键帧曲线"));
-    m_spec.easing = Easing::Bezier;
+    m_spec.type = QStringLiteral("bezier");
 
     auto* layout = new QHBoxLayout(this);
     layout->setContentsMargins(16, 16, 16, 16);
     layout->setSpacing(16);
 
-    m_graph = new BezierGraph(m_spec, [this](const EasingSpec& changed) {
+    m_graph = new BezierGraph(m_spec, [this](const model::EasingSpec& changed) {
         m_spec = changed;
-        m_spec.easing = Easing::Bezier;
+        m_spec.type = QStringLiteral("bezier");
         updateSpins();
     });
     layout->addWidget(m_graph);
@@ -282,8 +282,8 @@ void BezierEditorDialog::updateFromSpins()
 {
     if (m_updating)
         return;
-    EasingSpec spec;
-    spec.easing = Easing::Bezier;
+    model::EasingSpec spec;
+    spec.type = QStringLiteral("bezier");
     spec.inX = m_inX->value() / 100.0;
     spec.inY = m_inY->value() / 100.0;
     spec.outX = m_outX->value() / 100.0;

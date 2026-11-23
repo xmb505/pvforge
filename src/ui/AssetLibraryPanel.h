@@ -184,7 +184,6 @@ private:
     void setIconView(bool iconView);
     void showHoverPreview(QListWidgetItem* item);
     void hideHoverPreview();
-    int selectedIndex() const;
     void createSelectedSession();
     void removeSelectedSession();
 

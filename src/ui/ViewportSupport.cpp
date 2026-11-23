@@ -222,9 +222,7 @@ bool solverDrivesProperty(const model::Entity& entity, const QString& property,
 
 QPointF rotateVector(QPointF vector, double degrees)
 {
-    const double radians = qDegreesToRadians(degrees);
-    return QPointF(vector.x() * std::cos(radians) - vector.y() * std::sin(radians),
-                   vector.x() * std::sin(radians) + vector.y() * std::cos(radians));
+    return solver::detail::rotatePoint(vector, degrees);
 }
 
 std::optional<double> nearestFeatureSnap(const std::array<double, 3>& features,

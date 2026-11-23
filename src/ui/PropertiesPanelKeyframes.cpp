@@ -134,20 +134,13 @@ void PropertiesPanel::promptGroupBezier()
     else
 #endif
     {
-        EasingSpec legacy;
-        legacy.easing = Easing::Bezier;
-        legacy.inX = edited.inX;
-        legacy.inY = edited.inY;
-        legacy.outX = edited.outX;
-        legacy.outY = edited.outY;
-        BezierEditorDialog dialog(legacy, this);
+        BezierEditorDialog dialog(edited, this);
         if (dialog.exec() != QDialog::Accepted)
         {
             refresh();
             return;
         }
-        const EasingSpec result = dialog.easing();
-        edited.type = QStringLiteral("bezier");
+        const model::EasingSpec result = dialog.easing();
         edited.inX = result.inX;
         edited.inY = result.inY;
         edited.outX = result.outX;

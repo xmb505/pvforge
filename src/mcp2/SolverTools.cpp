@@ -1,8 +1,9 @@
-#include "mcp2/Internal.h"
+#include "mcp2/EntityToolsInternal.h"
 #include "mcp2/KeyframePayload.h"
 
 #include "anim/Anim.h"
 #include "render2/Render.h"
+#include "solver/SolverInternal.h"
 
 #include <QJsonArray>
 #include <QJsonObject>
@@ -17,7 +18,8 @@ namespace pvf::mcp2::detail {
 
 namespace {
 
-constexpr double kPi = 3.14159265358979323846;
+using entity::kPi;
+
 constexpr int kMaxSamples = 10000;
 
 const QStringList kSolverCreateKeys = {
@@ -80,17 +82,6 @@ solver::Pose startPoseAt(const model::Entity& entity, int relativeFrame)
     pose.position = QPointF(sample.x, sample.y);
     pose.rotation = sample.rotation;
     return pose;
-}
-
-QPointF rotatePoint(QPointF point, double degrees)
-{
-    if (degrees == 0.0)
-        return point;
-    const double radians = degrees * kPi / 180.0;
-    const double cosine = std::cos(radians);
-    const double sine = std::sin(radians);
-    return QPointF(point.x() * cosine - point.y() * sine,
-                   point.x() * sine + point.y() * cosine);
 }
 
 bool solverReaches(const model::Project& project, const Uuid& from,
@@ -546,7 +537,8 @@ QJsonObject orbitComputed(const model::Project& project,
 
     const solver::Pose start = startPoseAt(entity, segment.startFrame);
     const QPointF relative =
-        rotatePoint(start.position - center.position, -(center.rotation + angle));
+        solver::detail::rotatePoint(start.position - center.position,
+                                    -(center.rotation + angle));
     const double semiMajor =
         std::sqrt(relative.x() * relative.x()
                   + (relative.y() * relative.y()) / (aspect * aspect));

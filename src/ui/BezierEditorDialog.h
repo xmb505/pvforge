@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/Easing.h"
+#include "model/Easing.h"
 
 #include <QDialog>
 
@@ -18,15 +18,16 @@ class BezierEditorDialog : public QDialog
     Q_OBJECT
 
 public:
-    explicit BezierEditorDialog(const EasingSpec& spec, QWidget* parent = nullptr);
+    explicit BezierEditorDialog(const model::EasingSpec& spec,
+                                QWidget* parent = nullptr);
 
-    EasingSpec easing() const { return m_spec; }
+    model::EasingSpec easing() const { return m_spec; }
 
 private:
     void updateSpins();
     void updateFromSpins();
 
-    EasingSpec m_spec;
+    model::EasingSpec m_spec;
     BezierGraph* m_graph = nullptr;
     QDoubleSpinBox* m_inX = nullptr;
     QDoubleSpinBox* m_inY = nullptr;

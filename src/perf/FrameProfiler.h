@@ -201,7 +201,6 @@ private:
     void mergeRecordingTreeLocked(const CallNode& tree, double totalMs);
     void maybeFinishRecording();
     void finishRecordingLocked();
-    void resetRecordingState();
 
     mutable std::mutex m_mutex;
     std::deque<FrameSample> m_ring;

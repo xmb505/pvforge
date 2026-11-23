@@ -549,8 +549,7 @@ bool validateKeyframes(const QVector<Keyframe>& keyframes, int duration,
                     .arg(keyframe.frame));
             return false;
         }
-        if (!std::isfinite(keyframe.opacity) || keyframe.opacity < 0.0
-            || keyframe.opacity > 1.0)
+        if (keyframe.opacity < 0.0 || keyframe.opacity > 1.0)
         {
             detail::setError(
                 error,
