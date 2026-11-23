@@ -1195,7 +1195,7 @@ void Mcp2Tests::listToolsAndSchema()
 
     const QJsonObject tools = fixture.service->listTools();
     const QJsonArray array = tools.value(QStringLiteral("tools")).toArray();
-    QCOMPARE(array.size(), 48);
+    QCOMPARE(array.size(), 50);
 
     QStringList names;
     for (const QJsonValue& value : array)

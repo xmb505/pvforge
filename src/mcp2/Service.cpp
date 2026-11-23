@@ -1,6 +1,7 @@
 #include "mcp2/Service.h"
 
 #include "mcp2/Internal.h"
+#include "mcp2/ExportTools.h"
 
 #include <QDateTime>
 #include <QElapsedTimer>
@@ -104,6 +105,9 @@ const ToolEntry kTools[] = {
     {"preview.render_frame", &detail::previewRenderFrame},
     {"preview.render_range", &detail::previewRenderRange},
     {"view.state", &detail::viewStateGet},
+
+    {"export.video", &detail::exportVideo},
+    {"export.status", &detail::exportStatus},
 
     {"asset.import", &detail::assetImport},
     {"asset.list", &detail::assetList},
@@ -224,6 +228,7 @@ bool Service::isWriteTool(const QString& tool)
         QStringLiteral("preview.render_frame"),
         QStringLiteral("preview.render_range"),
         QStringLiteral("view.state"),
+        QStringLiteral("export.status"),
         QStringLiteral("asset.list"),
         QStringLiteral("asset.get"),
         QStringLiteral("markers.list"),

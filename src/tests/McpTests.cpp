@@ -99,8 +99,8 @@ int mcpSessionTest(QApplication& app)
             .toObject()
             .value(QStringLiteral("tools"))
             .toArray();
-    check(tools.size() == 48,
-          QStringLiteral("tools/list returned %1 tools, expected 48")
+    check(tools.size() == 50,
+          QStringLiteral("tools/list returned %1 tools, expected 50")
               .arg(tools.size()));
 
     // Read tools work without Git.

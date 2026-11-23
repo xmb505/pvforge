@@ -29,6 +29,14 @@ if(NOT TARGET pvf_render2)
     add_subdirectory(../render2 ${CMAKE_CURRENT_BINARY_DIR}/pvf-render2)
 endif()
 
+# export.video reuses the editor's export pipeline (export2) instead of a
+# second encoder.  Frame providers for video/HTML layers are injected by the
+# editor through mcp2/ExportSession.h, so this module keeps no dependency on
+# pvf_next_services.
+if(NOT TARGET pvf_export2)
+    add_subdirectory(../export2 ${CMAKE_CURRENT_BINARY_DIR}/pvf-export2)
+endif()
+
 add_library(pvf_mcp2 STATIC
     Service.cpp
     Support.cpp
@@ -47,6 +55,10 @@ add_library(pvf_mcp2 STATIC
     PreviewTools.cpp
     AssetTools.cpp
     SchemaTools.cpp
+    ExportTools.cpp
+    ExportTools.h
+    ExportSession.cpp
+    ExportSession.h
     HttpServer.h
     HttpServer.cpp
     EndpointFile.h
@@ -60,6 +72,7 @@ target_link_libraries(pvf_mcp2 PUBLIC
     pvf_assets
     pvf_anim
     pvf_render2
+    pvf_export2
     Qt6::Core
     Qt6::Gui
     Qt6::Network
@@ -242,6 +255,30 @@ if(BUILD_TESTING)
         add_test(NAME mcp2.${test_case} COMMAND pvf_mcp2_pr2_tests ${test_case})
         set_tests_properties(mcp2.${test_case} PROPERTIES
             ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_IM_MODULE=none")
+    endforeach()
+
+    # export.video/export.status live in their own binary: argument validation
+    # plus one real encode, which needs a longer timeout than the other cases.
+    add_executable(pvf_mcp2_export_tests tests/mcp2_export_tests.cpp)
+    target_link_libraries(pvf_mcp2_export_tests PRIVATE pvf_mcp2 Qt6::Test)
+    set(PVF_MCP2_EXPORT_TEST_CASES
+        toolsListedAndDocumented
+        rejectsRelativePath
+        rejectsDisallowedSuffix
+        requiresOverwriteForExistingFile
+        rejectsRangeOutsideCamera
+        rejectsBadCrfAndFps
+        statusWithoutJob
+        statusReportsLastJobAfterSuccess
+        concurrentExportRefused
+        realExportWritesMp4
+    )
+    foreach(test_case IN LISTS PVF_MCP2_EXPORT_TEST_CASES)
+        add_test(NAME mcp2.${test_case} COMMAND pvf_mcp2_export_tests ${test_case})
+        set_tests_properties(mcp2.${test_case} PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_IM_MODULE=none"
+            TIMEOUT 120
+            SKIP_RETURN_CODE 77)
     endforeach()
 
     set(PVF_MCP2_HTTP_TEST_CASES

@@ -323,6 +323,21 @@ QJsonObject schemaTopic(const QString& topic)
             {QStringLiteral("root"), prop(QStringLiteral("string"), QStringLiteral("工程目录"))},
         });
     }
+    if (topic == QLatin1String("export"))
+    {
+        return openSchema({
+            {QStringLiteral("outputPath"), prop(QStringLiteral("string"), QStringLiteral("绝对路径，扩展名白名单 mp4|mov"))},
+            {QStringLiteral("startFrame"), prop(QStringLiteral("integer"), QStringLiteral("闭区间起始帧，默认摄像机 start"))},
+            {QStringLiteral("endFrame"), prop(QStringLiteral("integer"), QStringLiteral("闭区间结束帧（含），默认摄像机 end"))},
+            {QStringLiteral("cameraUuid"), prop(QStringLiteral("string"), QStringLiteral("默认 view.state 活动摄像机"))},
+            {QStringLiteral("width"), prop(QStringLiteral("integer"), QStringLiteral("1..8192，奇数向下取偶"))},
+            {QStringLiteral("height"), prop(QStringLiteral("integer"), QStringLiteral("1..8192，奇数向下取偶"))},
+            {QStringLiteral("fps"), prop(QStringLiteral("integer"), QStringLiteral("默认工程 fps；1x/2x/4x"))},
+            {QStringLiteral("crf"), prop(QStringLiteral("integer"), QStringLiteral("0..51，默认 20"))},
+            {QStringLiteral("overwrite"), prop(QStringLiteral("boolean"), QStringLiteral("默认 false；覆盖需显式 true"))},
+            {QStringLiteral("jobId"), prop(QStringLiteral("string"), QStringLiteral("export.status：可选任务 id"))},
+        });
+    }
     return QJsonObject();
 }
 
@@ -333,7 +348,7 @@ const QStringList& schemaTopics()
         QStringLiteral("keyframes"), QStringLiteral("asset"),
         QStringLiteral("markers"),   QStringLiteral("errors"),
         QStringLiteral("solver"),    QStringLiteral("preview"),
-        QStringLiteral("view"),
+        QStringLiteral("view"),      QStringLiteral("export"),
     };
     return topics;
 }
@@ -353,6 +368,8 @@ QString guideMarkdown(const QString& topic)
             "- 删除实体/素材必须带 `confirm: true`。\n"
             "- 当前**没有视频导出工具**（`tools/list` 里也没有）：`preview.render_frame` / `preview.render_range` 只出临时 PNG 供自查，不出 MP4。出片必须在 PVForge GUI 里由人类打开导出对话框完成；不要尝试拼 ffmpeg 命令或找隐藏的导出工具。\n"
             "- 整帧关键帧：一个关键帧 = 该帧的全部动画参数 + 一个整体缓动 + 可选注释。没有 `track`，没有单参数轨道；`keyframes.set` 每个对象必须含 `frame,x,y,rotation,scaleX,scaleY,opacity,visible,physicsInteract`，以及该内容类型的全部 `content` 动画参数。缺多个动画参数时一次返回 `details.missingFields` 与 `details.requiredFields`。\n")
+            + QStringLiteral(
+            "- 出片用 `export.video`（`outputPath` 绝对路径、`.mp4`/`.mov`；已存在文件需 `overwrite: true`；导出很慢，超过 15 秒工具死线后改用 `export.status` 查进度，不要并发重复调用）。细节见 `guide.get` 的 `export` 主题。\n")
             + QStringLiteral("- 缓动名大小写不敏感；完整白名单：") + easingWhitelist()
             + QStringLiteral("（别名 easein/easeout/easeinout/step 分别归一化为 "
                              "easeinquad/easeoutquad/easeinoutquad/instant）。\n")
@@ -389,6 +406,17 @@ QString guideMarkdown(const QString& topic)
             "- 输出宽高限制 1..4096，PNG 不超过 20MB；预览不修改工程、不产生 commit。\n"
             "- 返回 `path` 后可直接读取图片；带 `includeBase64: true` 时 HTTP 返回还会带标准 MCP image content block。\n"
             "- 渲染失败返回 `internal_error`。\n");
+    if (topic == QLatin1String("export"))
+        return QStringLiteral(
+            "# 导出\n"
+            "- `export.video` 用工程当前内容编码 H.264/AAC 视频，输出 `.mp4` 或 `.mov`（容器始终是 MP4 布局）。\n"
+            "- `outputPath` 必须绝对路径，目录必须已存在；目标已存在时只有 `overwrite: true` 才写，否则返回 `conflict`（details.reason=`output_exists`）。\n"
+            "- 没有 `cameraUuid` 就用 `view.state` 的活动摄像机；没有活动摄像机返回 `invalid_argument`。\n"
+            "- 默认导出整个摄像机区间；`startFrame`/`endFrame` 是闭区间，必须落在摄像机区间内且非空，越界直接报错不夹取。\n"
+            "- `fps` 默认工程 fps，只接受 1x/2x/4x；`crf` 0..51（默认 20）；`width`/`height` 1..8192，奇数向下取偶，只给一边时按工程宽高比推导。\n"
+            "- 同步阻塞：几十秒到几分钟。超过 15 秒工具死线时调用方可能先收到 `request_timeout`，但导出会继续跑完；用 `export.status` 看 `framesWritten/totalFrames/etaSeconds`。\n"
+            "- 同一进程同时只允许一个导出，第二个返回 `conflict`；`export.status` 只读，不受限流和写权限影响。\n"
+            "- 失败或取消不会留下半成品：写到 `<outputPath>.part.mp4` 后原子改名，中间文件在失败时删除。\n");
     if (topic == QLatin1String("assets"))
         return QStringLiteral(
             "# 素材\n"
@@ -481,6 +509,7 @@ Result guideGet(Tx& tx, const QJsonObject& args)
     static const QStringList topics = {
         QStringLiteral("authoring"), QStringLiteral("workflow"),
         QStringLiteral("solver"),    QStringLiteral("preview"),
+        QStringLiteral("export"),
         QStringLiteral("assets"),    QStringLiteral("examples"),
         QStringLiteral("pitfalls"),
     };
@@ -757,6 +786,33 @@ QJsonObject listTools()
         empty));
 
     tools.append(toolSchema(
+        QStringLiteral("export.video"),
+        QStringLiteral("用工程当前内容导出 H.264/AAC 视频（.mp4/.mov），同步阻塞直到出片完成；"
+                       "outputPath 必须绝对路径、目录已存在；已存在文件要 overwrite=true 才覆盖。"
+                       "默认范围是整个摄像机区间，startFrame/endFrame 是闭区间且必须在摄像机区间内；"
+                       "fps 默认工程 fps 且只接受工程 fps 的 1x/2x/4x；crf 0..51 越小越清晰。"
+                       "导出期间会持有独占锁，同时只能有一个导出；失败或取消不会留下半成品文件。"
+                       "耗时长（几十秒到几分钟），超过 15 秒工具死线时调用方会先收到 request_timeout，"
+                       "但导出仍会跑完，可用 export.status 查询进度"),
+        objectSchema(
+            {{QStringLiteral("outputPath"), prop(QStringLiteral("string"), QStringLiteral("绝对路径，扩展名 .mp4 或 .mov；目录必须已存在"))},
+             {QStringLiteral("startFrame"), prop(QStringLiteral("integer"), QStringLiteral("闭区间起始帧，默认摄像机 start；必须在摄像机区间内"))},
+             {QStringLiteral("endFrame"), prop(QStringLiteral("integer"), QStringLiteral("闭区间结束帧（含），默认摄像机 end"))},
+             {QStringLiteral("cameraUuid"), prop(QStringLiteral("string"), QStringLiteral("摄像机实体 UUID；默认 view.state 活动摄像机"))},
+             {QStringLiteral("width"), prop(QStringLiteral("integer"), QStringLiteral("1..8192，奇数向下取偶；只给一边时按工程宽高比推导"))},
+             {QStringLiteral("height"), prop(QStringLiteral("integer"), QStringLiteral("1..8192，同上"))},
+             {QStringLiteral("fps"), prop(QStringLiteral("integer"), QStringLiteral("输出帧率，默认工程 fps；只接受工程 fps 的 1x/2x/4x"))},
+             {QStringLiteral("crf"), prop(QStringLiteral("integer"), QStringLiteral("0..51，默认 20，越小质量越高、体积越大"))},
+             {QStringLiteral("overwrite"), prop(QStringLiteral("boolean"), QStringLiteral("默认 false；目标已存在且未传 true 时返回 conflict"))}},
+            {QStringLiteral("outputPath")})));
+    tools.append(toolSchema(
+        QStringLiteral("export.status"),
+        QStringLiteral("查询当前或最近一次 export.video 任务的进度（只读，不死锁、不占导出锁）；"
+                       "返回 state=running/finished、framesWritten/totalFrames、etaSeconds；"
+                       "没有任务时返回 not_available"),
+        objectSchema({{QStringLiteral("jobId"), prop(QStringLiteral("string"), QStringLiteral("可选；传入时必须是当前任务的 jobId"))}})));
+
+    tools.append(toolSchema(
         QStringLiteral("asset.import"),
         QStringLiteral("把本地文件/目录复制进工程素材库（单文件/包上限 2GB），"
                        "视频自动拆 WAV；工程外路径必须由人类在 PVForge 窗口确认"),
@@ -848,7 +904,7 @@ QJsonObject listTools()
         objectSchema({{QStringLiteral("topic"), prop(QStringLiteral("string"), QStringLiteral("project|entity|keyframes|asset|markers|errors|solver|preview|view|all"))}})));
     tools.append(toolSchema(
         QStringLiteral("guide.get"), QStringLiteral("读取 Markdown 编写指南"),
-        objectSchema({{QStringLiteral("topic"), prop(QStringLiteral("string"), QStringLiteral("authoring|workflow|solver|preview|assets|examples|pitfalls"))}})));
+        objectSchema({{QStringLiteral("topic"), prop(QStringLiteral("string"), QStringLiteral("authoring|workflow|solver|preview|export|assets|examples|pitfalls"))}})));
 
     QJsonObject result;
     result.insert(QStringLiteral("tools"), tools);
