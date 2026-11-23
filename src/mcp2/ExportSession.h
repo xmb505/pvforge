@@ -31,6 +31,20 @@ void setExportFrameProviderInstaller(ExportFrameProviderInstaller installer);
 // Empty when no editor is attached (standalone MCP server, tests).
 ExportFrameProviderInstaller exportFrameProviderInstaller();
 
+// Editor side: runs when export.video returns from the encode (success or
+// failure), so the editor can drop the snapshot it installed and release its
+// decoders and Chrome instead of holding them until the next export or a
+// project close.  ExportTools calls notifyExportFinished() on every return
+// after the installer ran; the separate function also lets tests assert the
+// editor side without encoding a video.
+using ExportFinishedCallback = std::function<void()>;
+
+void setExportFinishedCallback(ExportFinishedCallback callback);
+
+// Runs the registered callback once (outside the provider lock).  A no-op when
+// no editor is attached.
+void notifyExportFinished();
+
 // Editor side: installs the providers together with the project copy they
 // decode against, so export.video renders exactly this snapshot and never the
 // live document.  An empty provider leaves render2 placeholders for that layer.

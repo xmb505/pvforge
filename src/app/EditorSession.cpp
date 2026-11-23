@@ -313,6 +313,10 @@ void EditorSession::installMcpExportFrameProviders()
             Q_UNUSED(endFrame);
             return installExportFramesFor(outputSize);
         });
+    // export.video cannot call back into this session, so the mcp2 finished
+    // hook drops the snapshot here: the private decoders and final-only Chrome
+    // live for the encode, not until the next export or project close.
+    mcp2::setExportFinishedCallback([this] { m_mcpExportSource.reset(); });
 }
 
 bool EditorSession::installExportFramesFor(QSize outputSize)
@@ -351,6 +355,7 @@ bool EditorSession::installExportFramesFor(QSize outputSize)
 void EditorSession::stopMcpServer()
 {
     mcp2::setExportFrameProviderInstaller(mcp2::ExportFrameProviderInstaller());
+    mcp2::setExportFinishedCallback(mcp2::ExportFinishedCallback());
     mcp2::clearInstalledExport();
     m_mcpExportSource.reset();
     if (m_mcpServer)

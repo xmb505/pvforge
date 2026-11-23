@@ -12,21 +12,13 @@
 
 namespace pvf::mcp2::detail {
 
-// True while a video export started by any MCP client is still running.
-// Service::execute uses it to refuse a second export instead of letting two
-// encodes write the same project at once.
-bool exportJobRunning();
-
-// Best-effort cancellation used when the service/process shuts down.  The
-// export2 worker removes its .part.mp4 file on cancellation, so a shutdown
-// does not leave a half-written video behind.
-void cancelExportJob();
-
 // export.video: validates the arguments, snapshots the project and runs
-// export2::exportVideo() to completion.
+// export2::exportVideo() to completion.  Synchronous: tools/call is serialised,
+// so the encode occupies the only call lane until it returns.
 Result exportVideo(Tx& tx, const QJsonObject& args);
 
-// export.status: reports position/progress/eta of the current or last job.
+// export.status: reports the terminal state of the most recent export job.
+// A running job is never observable: export.video blocks the call lane.
 Result exportStatus(Tx& tx, const QJsonObject& args);
 
 } // namespace pvf::mcp2::detail

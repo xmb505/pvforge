@@ -170,6 +170,8 @@ public:
     bool htmlPrefetchLastForceForTest() const { return m_htmlPrefetchLastForce; }
     // Applies the pending prefetch debounce immediately.
     void flushHtmlPrefetchDebounceForTest();
+    // True while an MCP export still owns the editor-side frame snapshot.
+    bool mcpExportSourceHeldForTest() const { return m_mcpExportSource != nullptr; }
 #endif
 
     // AI write lock.  While false every human write path (EditActions and
@@ -261,9 +263,9 @@ private:
     QString m_mcpError;
     std::function<void(mcp2::ViewState&)> m_viewStateExtras;
     std::function<bool()> m_exportFramesBusy;
-    // Snapshot whose providers an MCP export is currently encoding.  export.video
-    // clears the installation when it finishes; this keeps the session (and its
-    // decoders) alive until then.
+    // Snapshot whose providers an MCP export is currently encoding.  The mcp2
+    // finished callback drops it as soon as export.video returns, so the
+    // decoders (and Chrome) do not stay resident between exports.
     std::shared_ptr<next::MediaExportSessionFrameSource> m_mcpExportSource;
     bool m_humanEditingEnabled = true;
     // HTML prefetch debounce (README: docs/AI/HTML_PREFETCH_*).  Owned by the

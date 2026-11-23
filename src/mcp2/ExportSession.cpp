@@ -34,6 +34,12 @@ ExportFrameProviderInstaller& installerSlot()
     return installer;
 }
 
+ExportFinishedCallback& finishedSlot()
+{
+    static ExportFinishedCallback callback;
+    return callback;
+}
+
 } // namespace
 
 void setInstalledExport(const model::Project& project,
@@ -89,6 +95,25 @@ ExportFrameProviderInstaller exportFrameProviderInstaller()
 {
     std::lock_guard<std::mutex> lock(providerMutex());
     return installerSlot();
+}
+
+void setExportFinishedCallback(ExportFinishedCallback callback)
+{
+    std::lock_guard<std::mutex> lock(providerMutex());
+    finishedSlot() = std::move(callback);
+}
+
+void notifyExportFinished()
+{
+    ExportFinishedCallback callback;
+    {
+        std::lock_guard<std::mutex> lock(providerMutex());
+        callback = finishedSlot();
+    }
+    // Run outside the lock: the editor releases its frame source here, whose
+    // destructor finishes decoders/Chrome and must not re-enter this mutex.
+    if (callback)
+        callback();
 }
 
 } // namespace pvf::mcp2

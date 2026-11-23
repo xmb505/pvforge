@@ -40,6 +40,7 @@ private slots:
     void trimKeepsRelativeFramesAndDropsOutOfRange();
     void timelineSnapshotUsesAbsoluteWholeFrames();
     void mcpExportFrameProvidersAreWired();
+    void mcpExportFrameSourceReleasedAfterExport();
 
 private:
     pvf::Uuid addEntity(const QString& name, int start, int end,
@@ -81,6 +82,23 @@ void AppEditActionsTests::mcpExportFrameProvidersAreWired()
     QVERIFY(!installer(0, 9, QSize()));
     QVERIFY(!pvf::mcp2::takeExportFrameProviders(&snapshot, &video, &html));
     m_session->setExportFramesBusy(nullptr);
+}
+
+// The editor-held snapshot used to survive until the next export or project
+// close, keeping its decoders and Chrome resident.  export.video fires the
+// mcp2 finished hook on every return; that hook must drop the snapshot.
+void AppEditActionsTests::mcpExportFrameSourceReleasedAfterExport()
+{
+    const pvf::mcp2::ExportFrameProviderInstaller installer =
+        pvf::mcp2::exportFrameProviderInstaller();
+    QVERIFY2(installer, "EditorSession did not register an export frame installer");
+    QVERIFY(installer(0, 9, QSize()));
+    QVERIFY(m_session->mcpExportSourceHeldForTest());
+
+    // What export.video does when the encode returns (no ffmpeg here).
+    pvf::mcp2::notifyExportFinished();
+    QVERIFY(!m_session->mcpExportSourceHeldForTest());
+    pvf::mcp2::clearInstalledExport();
 }
 
 void AppEditActionsTests::initTestCase()

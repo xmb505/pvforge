@@ -366,7 +366,7 @@ QString guideMarkdown(const QString& topic)
             "- 批量工具全成功或全回滚。\n"
             "- 锁定实体和祖先不能写；MCP 不能解锁。\n"
             "- 删除实体/素材必须带 `confirm: true`。\n"
-            "- 出片用 `export.video`（`outputPath` 绝对路径、`.mp4`/`.mov`；已存在文件需 `overwrite: true`；导出的画面是工程真实素材帧；导出很慢，超过 15 秒工具死线后改用 `export.status` 查进度，不要并发重复调用）。细节见 `guide.get` 的 `export` 主题。\n"
+            "- 出片用 `export.video`（`outputPath` 绝对路径、`.mp4`/`.mov`；已存在文件需 `overwrite: true`；导出的画面是工程真实素材帧；导出是同步阻塞调用，可能跑几分钟，客户端超时后不要重试或并发调用，等它结束再用 `export.status` 查终态）。细节见 `guide.get` 的 `export` 主题。\n"
             "- 整帧关键帧：一个关键帧 = 该帧的全部动画参数 + 一个整体缓动 + 可选注释。没有 `track`，没有单参数轨道；`keyframes.set` 每个对象必须含 `frame,x,y,rotation,scaleX,scaleY,opacity,visible,physicsInteract`，以及该内容类型的全部 `content` 动画参数。缺多个动画参数时一次返回 `details.missingFields` 与 `details.requiredFields`。\n")
             + QStringLiteral("- 缓动名大小写不敏感；完整白名单：") + easingWhitelist()
             + QStringLiteral("（别名 easein/easeout/easeinout/step 分别归一化为 "
@@ -412,10 +412,11 @@ QString guideMarkdown(const QString& topic)
             "- 没有 `cameraUuid` 就用 `view.state` 的活动摄像机；没有活动摄像机返回 `invalid_argument`。\n"
             "- 默认导出整个摄像机区间；`startFrame`/`endFrame` 是闭区间，必须落在摄像机区间内且非空，越界直接报错不夹取。\n"
             "- `fps` 默认工程 fps，只接受 1x/2x/4x；`crf` 0..51（默认 20）；`width`/`height` 1..8192，奇数向下取偶，只给一边时按工程宽高比推导。\n"
-            "- 同步阻塞：几十秒到几分钟。超过 15 秒工具死线时调用方可能先收到 `request_timeout`，但导出会继续跑完；用 `export.status` 看 `framesWritten/totalFrames/etaSeconds`。\n"
+            "- 同步阻塞：`export.video` 在 tools/call 里编码到结束才返回，几十秒到几分钟；服务端没有导出超时或取消，客户端超时只代表客户端先放弃。\n"
+            "- 客户端超时后不要重试或并发调用：工具调用是串行的，导出期间其他请求（包括 `export.status`）不会被处理。等导出返回后，用 `export.status` 查最近一次任务的终态（`state=finished`、`ok`/`error`/`warnings`、`framesWritten`）；没有终态时返回 `not_available`。\n"
             "- 同一进程同时只允许一个导出，第二个返回 `conflict`；`export.status` 只读，不受限流和写权限影响。\n"
             "- 画面来自编辑器注入的真实素材帧：视频走独立解码器、HTML 走 final-only Chrome 全清帧；没有注入时返回 `not_available`（reason=`export_frame_providers_missing`），不会编码占位图。\n"
-            "- 失败或取消不会留下半成品：写到 `<outputPath>.part.mp4` 后原子改名，中间文件在失败时删除。\n");
+            "- 失败不会留下半成品：写到 `<outputPath>.part.mp4` 后原子改名，中间文件在失败时删除。\n");
     if (topic == QLatin1String("assets"))
         return QStringLiteral(
             "# 素材\n"
@@ -459,9 +460,9 @@ QString guideMarkdown(const QString& topic)
             "- 动画参数按内容类型：text `pixelSize/lineHeight/letterSpacing/padding/boxWidth/boxHeight/strokeWidth`；vector `width/height/cornerRadius/strokeWidth`；audio `volume`；image/video/html/camera/empty 无（`content` 可省略或传 `{}`，HTML 数字变量写进 `htmlVars`）。\n"
             "- `asset.assign` 会冲突：camera 不能换素材；text/vector 必须先用 `entity.update` 把 `patch.content` 改成 `{\"kind\":\"empty\"}`，再 assign；音频与 image/video/html 互不兼容。实体时长超过素材剩余长度时会自动裁剪实体，若会删除子实体则返回 `conflict`。\n"
             "- 工程未打开时所有工具返回 `not_available`；Git 未启用时写工具返回 `permission_denied`（details.reason=`git_disabled`），只读工具仍可用，不要重试写操作。\n"
-            "- 单次工具执行超过 15 秒会返回 `request_timeout` 并回滚，不留下半成品。\n"
+            "- 单次写工具执行超过 15 秒会返回 `request_timeout` 并回滚，不留下半成品；`export.video` 是例外（见下一条）。\n"
             "- 删除实体/素材必须带 `confirm: true`；`entity.trim` 会级联裁剪子实体，删子实体同样需要 confirm。\n"
-            "- 出片用 `export.video`（绝对路径 `.mp4`/`.mov`，已存在文件要 `overwrite: true`），画面是工程真实素材帧；超过 15 秒工具死线后用 `export.status` 查进度。`preview.*` 只出临时 PNG 供自查。\n");
+            "- 出片用 `export.video`（绝对路径 `.mp4`/`.mov`，已存在文件要 `overwrite: true`），画面是工程真实素材帧；它是同步阻塞调用，客户端超时后不要重试，等它结束再用 `export.status` 查终态。`preview.*` 只出临时 PNG 供自查。\n");
     return QString();
 }
 
@@ -790,11 +791,11 @@ QJsonObject listTools()
                        "outputPath 必须绝对路径、目录已存在；已存在文件要 overwrite=true 才覆盖。"
                        "默认范围是整个摄像机区间，startFrame/endFrame 是闭区间且必须在摄像机区间内；"
                        "fps 默认工程 fps 且只接受工程 fps 的 1x/2x/4x；crf 0..51 越小越清晰。"
-                       "导出期间会持有独占锁，同时只能有一个导出；失败或取消不会留下半成品文件。"
+                       "导出期间会持有独占锁，同时只能有一个导出；失败不会留下半成品文件。"
                        "画面来自编辑器注入的真实素材帧（视频解码器 + HTML 浏览器）；没有注入时"
                        "返回 not_available（reason=export_frame_providers_missing），不会编码占位图。"
-                       "耗时长（几十秒到几分钟），超过 15 秒工具死线时调用方会先收到 request_timeout，"
-                       "但导出仍会跑完，可用 export.status 查询进度"),
+                       "耗时长（几十秒到几分钟，通常超过 15 秒工具死线），客户端超时或断开都不影响服务端继续编码；"
+                       "不要重试或并发调用，导出返回后可用 export.status 查最近一次任务的终态"),
         objectSchema(
             {{QStringLiteral("outputPath"), prop(QStringLiteral("string"), QStringLiteral("绝对路径，扩展名 .mp4 或 .mov；目录必须已存在"))},
              {QStringLiteral("startFrame"), prop(QStringLiteral("integer"), QStringLiteral("闭区间起始帧，默认摄像机 start；必须在摄像机区间内"))},
@@ -808,9 +809,9 @@ QJsonObject listTools()
             {QStringLiteral("outputPath")})));
     tools.append(toolSchema(
         QStringLiteral("export.status"),
-        QStringLiteral("查询当前或最近一次 export.video 任务的进度（只读，不死锁、不占导出锁）；"
-                       "返回 state=running/finished、framesWritten/totalFrames、etaSeconds；"
-                       "没有任务时返回 not_available"),
+        QStringLiteral("查询最近一次 export.video 任务的终态（只读，不受限流和写权限影响）；"
+                       "返回 state=finished、ok/error/warnings、framesWritten/totalFrames；"
+                       "没有已完成的导出任务时返回 not_available"),
         objectSchema({{QStringLiteral("jobId"), prop(QStringLiteral("string"), QStringLiteral("可选；传入时必须是当前任务的 jobId"))}})));
 
     tools.append(toolSchema(

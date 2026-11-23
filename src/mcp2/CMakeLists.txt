@@ -270,7 +270,8 @@ if(BUILD_TESTING)
         rejectsBadCrfAndFps
         statusWithoutJob
         statusReportsLastJobAfterSuccess
-        concurrentExportRefused
+        statusReportsTerminalFailure
+        exportNotifiesFinishedOnEveryReturn
         realExportWritesMp4
         realExportUsesInjectedFrameProviders
         placeholderFramesAreRefused

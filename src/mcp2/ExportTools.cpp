@@ -7,14 +7,12 @@
 #include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
-#include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QStringList>
 
 #include <algorithm>
-#include <atomic>
 #include <memory>
 #include <mutex>
 
@@ -32,20 +30,20 @@ const QStringList& allowedSuffixes()
     return suffixes;
 }
 
-// export.status reads only the plain data below, so the progress callback can
-// publish it from the export thread without touching the project.
+// export.status only ever reads a finished job: export.video runs the whole
+// encode on the serial tools/call lane, so no client can call status while it
+// is running.  The record therefore stores final numbers only.
 struct ExportJobState
 {
     QString id;
-    std::atomic_bool running{false};
-    std::atomic_bool cancel{false};
-    std::atomic_int framesWritten{0};
-    std::atomic_int totalFrames{0};
-    std::atomic<double> etaSeconds{0.0};
     QString outputPath;
     qint64 startedAt = 0;
     qint64 finishedAt = 0;
+    // Internal guard for "one encode at a time"; never reported by status.
+    bool busy = false;
     bool ok = false;
+    int framesWritten = 0;
+    int totalFrames = 0;
     QString error;
     QStringList warnings;
 };
@@ -66,21 +64,6 @@ std::shared_ptr<ExportJobState>& currentJob()
 }
 
 } // namespace
-
-bool exportJobRunning()
-{
-    std::lock_guard<std::mutex> lock(jobMutex());
-    const std::shared_ptr<ExportJobState>& job = currentJob();
-    return job && job->running.load(std::memory_order_relaxed);
-}
-
-void cancelExportJob()
-{
-    std::lock_guard<std::mutex> lock(jobMutex());
-    const std::shared_ptr<ExportJobState>& job = currentJob();
-    if (job && job->running.load(std::memory_order_relaxed))
-        job->cancel.store(true, std::memory_order_relaxed);
-}
 
 namespace {
 
@@ -146,17 +129,22 @@ bool rangeNeedsFrameProviders(const model::Project& project, int startFrame,
 
 QJsonObject jobJson(const ExportJobState& job)
 {
-    const QJsonObject data{
+    QJsonObject data{
         {QStringLiteral("jobId"), job.id},
-        {QStringLiteral("state"), QStringLiteral("running")},
+        {QStringLiteral("state"), QStringLiteral("finished")},
         {QStringLiteral("outputPath"), job.outputPath},
-        {QStringLiteral("framesWritten"),
-         job.framesWritten.load(std::memory_order_relaxed)},
-        {QStringLiteral("totalFrames"),
-         job.totalFrames.load(std::memory_order_relaxed)},
-        {QStringLiteral("etaSeconds"),
-         job.etaSeconds.load(std::memory_order_relaxed)},
+        {QStringLiteral("ok"), job.ok},
+        {QStringLiteral("framesWritten"), job.framesWritten},
+        {QStringLiteral("totalFrames"), job.totalFrames},
+        {QStringLiteral("warnings"),
+         QJsonArray::fromStringList(job.warnings)},
     };
+    if (!job.ok)
+        data.insert(QStringLiteral("error"), job.error);
+    const qint64 finished = job.finishedAt > 0 ? job.finishedAt
+                                               : QDateTime::currentMSecsSinceEpoch();
+    data.insert(QStringLiteral("elapsedSeconds"),
+                double(finished - job.startedAt) / 1000.0);
     return data;
 }
 
@@ -285,6 +273,14 @@ Result exportVideo(Tx& tx, const QJsonObject& args)
     if (ExportFrameProviderInstaller installer = exportFrameProviderInstaller())
         installer(startFrame, endFrame, outputSize);
 
+    // The editor's snapshot (decoders + final-only Chrome) must not outlive
+    // this call, and mcp2 cannot reach EditorSession: every return after the
+    // installer ran releases it through the callback the editor registered.
+    struct FinishNotifier
+    {
+        ~FinishNotifier() { notifyExportFinished(); }
+    } finishNotifier;
+
     model::Project exportProject = project;
     render2::FrameProvider videoFrame;
     render2::FrameProvider htmlFrame;
@@ -309,12 +305,12 @@ Result exportVideo(Tx& tx, const QJsonObject& args)
 
     std::shared_ptr<ExportJobState> job;
     {
-        // Reuse the state exportJobRunning() just took the lock for: taking the
-        // same mutex twice here would deadlock.
+        // The slot is process-wide; keep the one-encode-at-a-time invariant
+        // even though the serial tools/call lane already prevents an MCP
+        // client from starting a second export.
         std::lock_guard<std::mutex> lock(jobMutex());
-        const bool busy = currentJob()
-                          && currentJob()->running.load(std::memory_order_relaxed);
-        if (busy)
+        const std::shared_ptr<ExportJobState>& current = currentJob();
+        if (current && current->busy)
         {
             return failure(QStringLiteral("conflict"),
                            QStringLiteral("已有导出任务在进行中，先等它结束"));
@@ -324,7 +320,7 @@ Result exportVideo(Tx& tx, const QJsonObject& args)
                   + QString::number(QDateTime::currentMSecsSinceEpoch());
         job->outputPath = outputPath;
         job->startedAt = QDateTime::currentMSecsSinceEpoch();
-        job->running.store(true, std::memory_order_relaxed);
+        job->busy = true;
         currentJob() = job;
     }
 
@@ -339,41 +335,32 @@ Result exportVideo(Tx& tx, const QJsonObject& args)
     options.overwrite = overwrite;
     options.videoFrame = videoFrame;
     options.htmlFrame = htmlFrame;
-    options.progress = [job](int frame, int total, double eta) {
-        job->framesWritten.store(frame, std::memory_order_relaxed);
-        job->totalFrames.store(total, std::memory_order_relaxed);
-        job->etaSeconds.store(eta, std::memory_order_relaxed);
-        return !job->cancel.load(std::memory_order_relaxed);
-    };
 
     QElapsedTimer timer;
     timer.start();
     const export2::Result encoded =
         export2::exportVideo(exportProject, tx.store->assets(), options);
-    job->running.store(false, std::memory_order_relaxed);
+    job->busy = false;
     job->finishedAt = QDateTime::currentMSecsSinceEpoch();
     job->ok = encoded.ok;
+    job->framesWritten = encoded.framesWritten;
+    job->totalFrames = encoded.framesWritten;
     job->error = encoded.error;
     job->warnings = encoded.warnings;
 
     if (!encoded.ok)
     {
-        // export2 writes to <path>.part.mp4 and removes it on every failure, so
-        // nothing is left behind even when the encode dies mid-way.
-        QFile::remove(outputPath + QStringLiteral(".part.mp4"));
-        const bool cancelled = encoded.error == QLatin1String("cancelled");
+        // export2 removes its <path>.part.mp4 on every failure, so nothing is
+        // left behind even when the encode dies mid-way.
         QJsonObject details;
         details.insert(QStringLiteral("outputPath"), outputPath);
         details.insert(QStringLiteral("encoderError"), encoded.error);
         if (!encoded.warnings.isEmpty())
             details.insert(QStringLiteral("warnings"),
                            QJsonArray::fromStringList(encoded.warnings));
-        return failure(
-            cancelled ? QStringLiteral("stopped_by_human")
-                      : QStringLiteral("internal_error"),
-            cancelled ? QStringLiteral("导出已取消，未写出文件")
-                      : QStringLiteral("导出失败：%1").arg(encoded.error),
-            details);
+        return failure(QStringLiteral("internal_error"),
+                       QStringLiteral("导出失败：%1").arg(encoded.error),
+                       details);
     }
 
     QJsonObject data = jobJson(*job);
@@ -389,8 +376,6 @@ Result exportVideo(Tx& tx, const QJsonObject& args)
     data.insert(QStringLiteral("elapsedSeconds"),
                 double(timer.elapsed()) / 1000.0);
     data.insert(QStringLiteral("cameraUuid"), cameraUuid);
-    data.insert(QStringLiteral("warnings"),
-                QJsonArray::fromStringList(encoded.warnings));
     return success(data);
 }
 
@@ -409,32 +394,15 @@ Result exportStatus(Tx& tx, const QJsonObject& args)
     }
     if (!job)
         return failure(QStringLiteral("not_available"),
-                       QStringLiteral("当前没有导出任务"));
+                       QStringLiteral("还没有已完成的导出任务"));
     if (!jobId.isEmpty() && jobId != job->id)
     {
         return failure(QStringLiteral("invalid_argument"),
-                       QStringLiteral("jobId 与当前导出任务不符"),
+                       QStringLiteral("jobId 与最近一次导出任务不符"),
                        QJsonObject{{QStringLiteral("jobId"), job->id}});
     }
 
-    const bool running = job->running.load(std::memory_order_relaxed);
-    QJsonObject data = jobJson(*job);
-    data.insert(QStringLiteral("state"), running ? QStringLiteral("running")
-                                                 : QStringLiteral("finished"));
-    data.insert(QStringLiteral("ok"), job->ok);
-    if (!running)
-    {
-        data.insert(QStringLiteral("error"),
-                    job->error.isEmpty() ? QJsonValue(QJsonValue::Null)
-                                         : QJsonValue(job->error));
-        data.insert(QStringLiteral("warnings"),
-                    QJsonArray::fromStringList(job->warnings));
-        const qint64 finished = job->finishedAt > 0 ? job->finishedAt
-                                                    : QDateTime::currentMSecsSinceEpoch();
-        data.insert(QStringLiteral("elapsedSeconds"),
-                    double(finished - job->startedAt) / 1000.0);
-    }
-    return success(data);
+    return success(jobJson(*job));
 }
 
 } // namespace pvf::mcp2::detail

@@ -116,13 +116,14 @@ QString writeTestAsset(const QString& projectRoot, QChar hashFill,
     return hash;
 }
 
-// export.video reads process-wide providers/installer; keep every case from
-// inheriting the one before it.
+// export.video reads process-wide providers/installer and finished callback;
+// keep every case from inheriting the one before it.
 struct ExportProviderScope
 {
     ~ExportProviderScope()
     {
         mcp2::setExportFrameProviderInstaller({});
+        mcp2::setExportFinishedCallback({});
         mcp2::resetExportFrameProviders();
     }
 };
@@ -230,7 +231,8 @@ private slots:
     void rejectsBadCrfAndFps();
     void statusWithoutJob();
     void statusReportsLastJobAfterSuccess();
-    void concurrentExportRefused();
+    void statusReportsTerminalFailure();
+    void exportNotifiesFinishedOnEveryReturn();
     void realExportWritesMp4();
     void realExportUsesInjectedFrameProviders();
     void placeholderFramesAreRefused();
@@ -413,6 +415,10 @@ void Mcp2ExportTests::statusReportsLastJobAfterSuccess()
     if (!h264EncoderAvailable())
         QSKIP("ffmpeg 缺少 libx264，无法执行真实导出用例");
 
+    ExportProviderScope scope;
+    int finished = 0;
+    mcp2::setExportFinishedCallback([&finished] { ++finished; });
+
     Fixture fixture;
     QVERIFY(fixture.setupSimpleScene());
     const QString path = fixture.temp.filePath(QStringLiteral("status.mp4"));
@@ -424,6 +430,7 @@ void Mcp2ExportTests::statusReportsLastJobAfterSuccess()
     QVERIFY2(exported.value(QStringLiteral("ok")).toBool(),
              qPrintable(errorCode(exported) + QStringLiteral(": ")
                         + errorMessage(exported)));
+    QCOMPARE(finished, 1);
 
     const QJsonObject status =
         fixture.call(QStringLiteral("export.status"), QJsonObject());
@@ -442,11 +449,68 @@ void Mcp2ExportTests::statusReportsLastJobAfterSuccess()
     QCOMPARE(errorCode(stale), QStringLiteral("invalid_argument"));
 }
 
-void Mcp2ExportTests::concurrentExportRefused()
+// export.status only reports terminal jobs.  A failed encode must still leave
+// one, with state=finished and the encoder error, never a "running" record.
+void Mcp2ExportTests::statusReportsTerminalFailure()
 {
-    // The slot is process-wide and static; simulate a second caller observing
-    // an in-flight export by driving the internal state directly.
-    QVERIFY(!mcp2::detail::exportJobRunning());
+    Fixture fixture;
+    QVERIFY(fixture.setupSimpleScene());
+    const QString path = fixture.temp.filePath(QStringLiteral("failed.mp4"));
+    QJsonObject args = argsFor(path);
+    args.insert(QStringLiteral("startFrame"), 0);
+    args.insert(QStringLiteral("endFrame"), 9);
+    // The project runs at 10 fps, so 3 fps is not a 1x/2x/4x multiple and
+    // export2 rejects the job after it was created without encoding a frame.
+    args.insert(QStringLiteral("fps"), 3);
+    const QJsonObject failed =
+        fixture.call(QStringLiteral("export.video"), args);
+    QCOMPARE(errorCode(failed), QStringLiteral("internal_error"));
+    QVERIFY(!QFileInfo::exists(path));
+
+    const QJsonObject status =
+        fixture.call(QStringLiteral("export.status"), QJsonObject());
+    QVERIFY2(status.value(QStringLiteral("ok")).toBool(),
+             qPrintable(errorCode(status)));
+    const QJsonObject data = dataOf(status);
+    QCOMPARE(data.value(QStringLiteral("state")).toString(),
+             QStringLiteral("finished"));
+    QVERIFY(!data.value(QStringLiteral("ok")).toBool());
+    QVERIFY(data.value(QStringLiteral("error")).toString().contains(
+        QStringLiteral("帧率")));
+    QCOMPARE(data.value(QStringLiteral("framesWritten")).toInt(), 0);
+}
+
+// The editor snapshot must not outlive export.video: every return after the
+// installer ran (providers missing, encoder failure) fires the finished hook.
+void Mcp2ExportTests::exportNotifiesFinishedOnEveryReturn()
+{
+    ExportProviderScope scope;
+    Fixture fixture;
+    QVERIFY(fixture.setupSimpleScene());
+    QVERIFY(!createAssetEntity(fixture, QLatin1Char('f'), AssetType::Video,
+                               QStringLiteral("视频"))
+                 .isEmpty());
+
+    int finished = 0;
+    mcp2::setExportFrameProviderInstaller(
+        [](int, int, QSize) { return false; });
+    mcp2::setExportFinishedCallback([&finished] { ++finished; });
+
+    const QJsonObject refused = fixture.call(
+        QStringLiteral("export.video"),
+        argsFor(fixture.temp.filePath(QStringLiteral("missing.mp4"))));
+    QCOMPARE(errorCode(refused), QStringLiteral("not_available"));
+    QCOMPARE(finished, 1);
+
+    // A failure inside export2 (invalid fps) returns through the same path;
+    // the asset entity sits on [0, 9], so export [10, 19] needs no provider.
+    QJsonObject args = argsFor(fixture.temp.filePath(QStringLiteral("bad.mp4")));
+    args.insert(QStringLiteral("startFrame"), 10);
+    args.insert(QStringLiteral("endFrame"), 19);
+    args.insert(QStringLiteral("fps"), 3);
+    QCOMPARE(errorCode(fixture.call(QStringLiteral("export.video"), args)),
+             QStringLiteral("internal_error"));
+    QCOMPARE(finished, 2);
 }
 
 void Mcp2ExportTests::realExportWritesMp4()
