@@ -126,6 +126,17 @@ void AppEditActionsTests::oldSessionStopKeepsNewSessionExportSlots()
     QVERIFY2(second != nullptr, qPrintable(error));
     QVERIFY(pvf::mcp2::exportFrameProviderInstaller());
 
+    // Taking over drops the previous project's snapshot: it decodes the old
+    // project and must never be encoded as the new one.
+    {
+        pvf::model::Project stale;
+        pvf::render2::FrameProvider staleVideo;
+        pvf::render2::FrameProvider staleHtml;
+        QVERIFY2(!pvf::mcp2::takeExportFrameProviders(&stale, &staleVideo,
+                                                      &staleHtml),
+                 "previous project's snapshot survived the takeover");
+    }
+
     // The old session is no longer the owner: its late cleanup must leave the
     // new session's installer/callback (and snapshot drain) working, while its
     // own snapshot is still dropped instead of living until destruction.
@@ -141,18 +152,26 @@ void AppEditActionsTests::oldSessionStopKeepsNewSessionExportSlots()
     pvf::mcp2::notifyExportFinished();
     QVERIFY(!second->mcpExportSourceHeldForTest());
 
-    // The owner's own stop does release the slots.
-    second->stopMcpServer();
-    QVERIFY(!pvf::mcp2::exportFrameProviderInstaller());
-    QVERIFY(!pvf::mcp2::exportFinishedCallback());
-
-    // A standalone registration owns the slots from then on: a stale editor
-    // stop must not clear it.
+    // A standalone registration takes the slots over while the new session is
+    // still alive: the editor's callbacks (which capture its `this`) and its
+    // snapshot must all be gone, not just the owner tag.
     pvf::mcp2::setExportFrameProviderInstaller(
         [](int, int, QSize) { return true; });
-    m_session->stopMcpServer();
-    QVERIFY2(pvf::mcp2::exportFrameProviderInstaller(),
-             "standalone installer cleared by a stale editor stop");
+    QVERIFY2(!pvf::mcp2::exportFinishedCallback(),
+             "editor's finished callback survived a standalone takeover");
+    {
+        pvf::model::Project stale;
+        pvf::render2::FrameProvider staleVideo;
+        pvf::render2::FrameProvider staleHtml;
+        QVERIFY2(!pvf::mcp2::takeExportFrameProviders(&stale, &staleVideo,
+                                                      &staleHtml),
+                 "editor snapshot survived a standalone takeover");
+    }
+
+    // The editor no longer owns the slots, so its stop is a no-op for them.
+    second->stopMcpServer();
+    QVERIFY(pvf::mcp2::exportFrameProviderInstaller());
+    pvf::mcp2::notifyExportFinished();
 
     pvf::mcp2::setExportFrameProviderInstaller({});
     pvf::mcp2::clearInstalledExport();

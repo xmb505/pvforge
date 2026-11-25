@@ -49,6 +49,22 @@ const void*& ownerSlot()
     return owner;
 }
 
+// Drops an editor's registration when a standalone caller takes the slots
+// over.  The editor's lambdas capture its `this` and, once it is no longer the
+// owner, it cannot clear them itself, so leaving either callback or its
+// installed snapshot behind would hand a later export a dangling session.
+// Caller must hold providerMutex().
+void takeSlotsFromEditor()
+{
+    if (!ownerSlot())
+        return;
+    ownerSlot() = nullptr;
+    installerSlot() = ExportFrameProviderInstaller();
+    finishedSlot() = ExportFinishedCallback();
+    if (providerSlot().replacesProject)
+        providerSlot() = ProviderSet();
+}
+
 } // namespace
 
 void setInstalledExport(const model::Project& project,
@@ -97,9 +113,7 @@ bool takeExportFrameProviders(model::Project* snapshot,
 void setExportFrameProviderInstaller(ExportFrameProviderInstaller installer)
 {
     std::lock_guard<std::mutex> lock(providerMutex());
-    // A standalone/test registration takes the slots over from any editor that
-    // owned them: that editor must not be able to clear this installer later.
-    ownerSlot() = nullptr;
+    takeSlotsFromEditor();
     installerSlot() = std::move(installer);
 }
 
@@ -112,7 +126,7 @@ ExportFrameProviderInstaller exportFrameProviderInstaller()
 void setExportFinishedCallback(ExportFinishedCallback callback)
 {
     std::lock_guard<std::mutex> lock(providerMutex());
-    ownerSlot() = nullptr;
+    takeSlotsFromEditor();
     finishedSlot() = std::move(callback);
 }
 
