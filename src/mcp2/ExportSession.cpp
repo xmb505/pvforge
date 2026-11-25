@@ -97,6 +97,9 @@ bool takeExportFrameProviders(model::Project* snapshot,
 void setExportFrameProviderInstaller(ExportFrameProviderInstaller installer)
 {
     std::lock_guard<std::mutex> lock(providerMutex());
+    // A standalone/test registration takes the slots over from any editor that
+    // owned them: that editor must not be able to clear this installer later.
+    ownerSlot() = nullptr;
     installerSlot() = std::move(installer);
 }
 
@@ -109,7 +112,14 @@ ExportFrameProviderInstaller exportFrameProviderInstaller()
 void setExportFinishedCallback(ExportFinishedCallback callback)
 {
     std::lock_guard<std::mutex> lock(providerMutex());
+    ownerSlot() = nullptr;
     finishedSlot() = std::move(callback);
+}
+
+ExportFinishedCallback exportFinishedCallback()
+{
+    std::lock_guard<std::mutex> lock(providerMutex());
+    return finishedSlot();
 }
 
 void notifyExportFinished()
@@ -125,10 +135,20 @@ void notifyExportFinished()
         callback();
 }
 
-void setExportSlotsOwner(const void* owner)
+void registerExportSlots(const void* owner,
+                         ExportFrameProviderInstaller installer,
+                         ExportFinishedCallback finished)
 {
     std::lock_guard<std::mutex> lock(providerMutex());
+    // Taking over from another editor drops that project's installed snapshot:
+    // it decodes the previous project's assets and must never be consumed by an
+    // export started for this one.  A re-registration by the same owner keeps
+    // the snapshot it just installed.
+    if (ownerSlot() != owner && providerSlot().replacesProject)
+        providerSlot() = ProviderSet();
     ownerSlot() = owner;
+    installerSlot() = std::move(installer);
+    finishedSlot() = std::move(finished);
 }
 
 bool releaseExportSlotsIfOwner(const void* owner)

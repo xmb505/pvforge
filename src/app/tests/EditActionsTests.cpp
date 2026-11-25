@@ -109,6 +109,10 @@ void AppEditActionsTests::mcpExportFrameSourceReleasedAfterExport()
 // frames and snapshot release for the freshly opened project.
 void AppEditActionsTests::oldSessionStopKeepsNewSessionExportSlots()
 {
+    // The old session already holds a snapshot when the switch happens.
+    QVERIFY(pvf::mcp2::exportFrameProviderInstaller()(0, 9, QSize()));
+    QVERIFY(m_session->mcpExportSourceHeldForTest());
+
     QTemporaryDir secondTemp;
     QVERIFY(secondTemp.isValid());
     pvf::EditorSession::setMcpConfigPathForTest(
@@ -123,20 +127,34 @@ void AppEditActionsTests::oldSessionStopKeepsNewSessionExportSlots()
     QVERIFY(pvf::mcp2::exportFrameProviderInstaller());
 
     // The old session is no longer the owner: its late cleanup must leave the
-    // new session's installer/callback (and snapshot drain) working.
+    // new session's installer/callback (and snapshot drain) working, while its
+    // own snapshot is still dropped instead of living until destruction.
     m_session->stopMcpServer();
     QVERIFY2(pvf::mcp2::exportFrameProviderInstaller(),
              "old session's stop cleared the new session's installer");
+    QVERIFY2(!m_session->mcpExportSourceHeldForTest(),
+             "old session kept its own snapshot after stop");
     QVERIFY(pvf::mcp2::exportFrameProviderInstaller()(0, 9, QSize()));
     QVERIFY(second->mcpExportSourceHeldForTest());
-    QVERIFY(!m_session->mcpExportSourceHeldForTest());
 
     // The finished callback the new session registered must still run too.
     pvf::mcp2::notifyExportFinished();
     QVERIFY(!second->mcpExportSourceHeldForTest());
 
-    // The old session's second stop (its destructor) is idempotent.
+    // The owner's own stop does release the slots.
+    second->stopMcpServer();
+    QVERIFY(!pvf::mcp2::exportFrameProviderInstaller());
+    QVERIFY(!pvf::mcp2::exportFinishedCallback());
+
+    // A standalone registration owns the slots from then on: a stale editor
+    // stop must not clear it.
+    pvf::mcp2::setExportFrameProviderInstaller(
+        [](int, int, QSize) { return true; });
     m_session->stopMcpServer();
+    QVERIFY2(pvf::mcp2::exportFrameProviderInstaller(),
+             "standalone installer cleared by a stale editor stop");
+
+    pvf::mcp2::setExportFrameProviderInstaller({});
     pvf::mcp2::clearInstalledExport();
 }
 

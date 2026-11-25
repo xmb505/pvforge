@@ -307,20 +307,23 @@ void EditorSession::installMcpExportFrameProviders()
     // The providers below decode full-resolution video and real HTML final
     // frames, which is exactly what the GUI export uses; without them export2
     // would encode render2 placeholder cards.
-    // The slots are process-wide; record this session as their owner before
-    // installing so a previous session's late stopMcpServer() (project switch:
-    // the old window closes after this one is built) cannot clear them.
-    mcp2::setExportSlotsOwner(this);
-    mcp2::setExportFrameProviderInstaller(
+    // The slots are process-wide; this session registers its owner tag, the
+    // installer and the finished hook in one critical section, so a previous
+    // session's late stopMcpServer() (project switch: the old window closes
+    // after this one is built) can neither see a half-registered session nor
+    // clear this registration.
+    mcp2::registerExportSlots(
+        this,
         [this](int startFrame, int endFrame, QSize outputSize) {
             Q_UNUSED(startFrame);
             Q_UNUSED(endFrame);
             return installExportFramesFor(outputSize);
-        });
-    // export.video cannot call back into this session, so the mcp2 finished
-    // hook drops the snapshot here: the private decoders and final-only Chrome
-    // live for the encode, not until the next export or project close.
-    mcp2::setExportFinishedCallback([this] { m_mcpExportSource.reset(); });
+        },
+        // export.video cannot call back into this session, so the mcp2 finished
+        // hook drops the snapshot here: the private decoders and final-only
+        // Chrome live for the encode, not until the next export or project
+        // close.
+        [this] { m_mcpExportSource.reset(); });
 }
 
 bool EditorSession::installExportFramesFor(QSize outputSize)
@@ -362,9 +365,10 @@ void EditorSession::stopMcpServer()
     // registered its own installer/callback.  Only the current owner may clear
     // the process-wide slots; releasing drops ownership, so the closeEvent
     // call followed by ~EditorSession() is idempotent and never wipes the new
-    // project's callbacks or leaks this session's snapshot.
-    if (mcp2::releaseExportSlotsIfOwner(this))
-        m_mcpExportSource.reset();
+    // project's callbacks.  The snapshot is this session's own member, so it is
+    // dropped here even when a newer session already owns the slots.
+    mcp2::releaseExportSlotsIfOwner(this);
+    m_mcpExportSource.reset();
     if (m_mcpServer)
         m_mcpServer->stop();
 

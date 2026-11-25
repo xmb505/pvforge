@@ -45,13 +45,22 @@ void setExportFinishedCallback(ExportFinishedCallback callback);
 // no editor is attached.
 void notifyExportFinished();
 
+// Empty when no editor is attached.  Mirrors exportFrameProviderInstaller() so
+// callers (and tests) can tell whether a finished hook is still installed.
+ExportFinishedCallback exportFinishedCallback();
+
 // Editor-side ownership of the installer and finished-callback slots.  They
 // are process-wide, but a project switch constructs the next session (which
 // installs its own callbacks) before the old window closes; without an owner
 // the old session's late teardown would silently wipe the new registration.
-// The editor records itself here when it registers, and only clears the slots
-// while it is still the owner.
-void setExportSlotsOwner(const void* owner);
+// Records `owner`, its installer and its finished callback in one critical
+// section: a half-registered session (new owner, old session's lambdas) would
+// let the old session's teardown leave dangling captures in the slots.  Taking
+// over from a different owner also drops that project's installed snapshot, so
+// an export for this project can never encode the previous one's frames.
+void registerExportSlots(const void* owner,
+                         ExportFrameProviderInstaller installer,
+                         ExportFinishedCallback finished);
 
 // Clears the installer, the finished callback and the editor-installed export
 // snapshot (standalone/test providers are left alone, like
