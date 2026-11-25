@@ -307,6 +307,10 @@ void EditorSession::installMcpExportFrameProviders()
     // The providers below decode full-resolution video and real HTML final
     // frames, which is exactly what the GUI export uses; without them export2
     // would encode render2 placeholder cards.
+    // The slots are process-wide; record this session as their owner before
+    // installing so a previous session's late stopMcpServer() (project switch:
+    // the old window closes after this one is built) cannot clear them.
+    mcp2::setExportSlotsOwner(this);
     mcp2::setExportFrameProviderInstaller(
         [this](int startFrame, int endFrame, QSize outputSize) {
             Q_UNUSED(startFrame);
@@ -354,10 +358,13 @@ bool EditorSession::installExportFramesFor(QSize outputSize)
 
 void EditorSession::stopMcpServer()
 {
-    mcp2::setExportFrameProviderInstaller(mcp2::ExportFrameProviderInstaller());
-    mcp2::setExportFinishedCallback(mcp2::ExportFinishedCallback());
-    mcp2::clearInstalledExport();
-    m_mcpExportSource.reset();
+    // Project switches run this on the old session *after* the new session has
+    // registered its own installer/callback.  Only the current owner may clear
+    // the process-wide slots; releasing drops ownership, so the closeEvent
+    // call followed by ~EditorSession() is idempotent and never wipes the new
+    // project's callbacks or leaks this session's snapshot.
+    if (mcp2::releaseExportSlotsIfOwner(this))
+        m_mcpExportSource.reset();
     if (m_mcpServer)
         m_mcpServer->stop();
 

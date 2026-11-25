@@ -40,6 +40,15 @@ ExportFinishedCallback& finishedSlot()
     return callback;
 }
 
+// EditorSession that currently owns the installer/finished slots.  A project
+// switch builds the next session before the old window closes, so cleanup has
+// to know whether the slots still belong to it.  Guarded by providerMutex().
+const void*& ownerSlot()
+{
+    static const void* owner = nullptr;
+    return owner;
+}
+
 } // namespace
 
 void setInstalledExport(const model::Project& project,
@@ -114,6 +123,29 @@ void notifyExportFinished()
     // destructor finishes decoders/Chrome and must not re-enter this mutex.
     if (callback)
         callback();
+}
+
+void setExportSlotsOwner(const void* owner)
+{
+    std::lock_guard<std::mutex> lock(providerMutex());
+    ownerSlot() = owner;
+}
+
+bool releaseExportSlotsIfOwner(const void* owner)
+{
+    std::lock_guard<std::mutex> lock(providerMutex());
+    // A null owner never owns anything: unregistered sessions/standalone
+    // tests must not be able to clear an editor's slots.
+    if (!owner || ownerSlot() != owner)
+        return false;
+    installerSlot() = ExportFrameProviderInstaller();
+    finishedSlot() = ExportFinishedCallback();
+    // Same scope as clearInstalledExport(): only the editor's snapshot goes,
+    // providers installed by a standalone server/test stay in place.
+    if (providerSlot().replacesProject)
+        providerSlot() = ProviderSet();
+    ownerSlot() = nullptr;
+    return true;
 }
 
 } // namespace pvf::mcp2
