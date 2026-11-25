@@ -41,6 +41,7 @@ private slots:
     void timelineSnapshotUsesAbsoluteWholeFrames();
     void mcpExportFrameProvidersAreWired();
     void mcpExportFrameSourceReleasedAfterExport();
+    void oldSessionStopKeepsNewSessionExportSlots();
 
 private:
     pvf::Uuid addEntity(const QString& name, int start, int end,
@@ -98,6 +99,44 @@ void AppEditActionsTests::mcpExportFrameSourceReleasedAfterExport()
     // What export.video does when the encode returns (no ffmpeg here).
     pvf::mcp2::notifyExportFinished();
     QVERIFY(!m_session->mcpExportSourceHeldForTest());
+    pvf::mcp2::clearInstalledExport();
+}
+
+// A project switch builds the next EditorSession (and its export installer /
+// finished callback) before the old window's closeEvent calls the old
+// session's stopMcpServer() again.  That late stop must only stop the old
+// listener: clearing the process-wide slots there used to disable export
+// frames and snapshot release for the freshly opened project.
+void AppEditActionsTests::oldSessionStopKeepsNewSessionExportSlots()
+{
+    QTemporaryDir secondTemp;
+    QVERIFY(secondTemp.isValid());
+    pvf::EditorSession::setMcpConfigPathForTest(
+        secondTemp.filePath(q("mcp.json")));
+
+    pvf::model::ProjectSettings settings;
+    settings.name = q("app-edit-second");
+    QString error;
+    auto second = pvf::EditorSession::createProject(
+        secondTemp.filePath(q("second.pvproj")), settings, &error, false);
+    QVERIFY2(second != nullptr, qPrintable(error));
+    QVERIFY(pvf::mcp2::exportFrameProviderInstaller());
+
+    // The old session is no longer the owner: its late cleanup must leave the
+    // new session's installer/callback (and snapshot drain) working.
+    m_session->stopMcpServer();
+    QVERIFY2(pvf::mcp2::exportFrameProviderInstaller(),
+             "old session's stop cleared the new session's installer");
+    QVERIFY(pvf::mcp2::exportFrameProviderInstaller()(0, 9, QSize()));
+    QVERIFY(second->mcpExportSourceHeldForTest());
+    QVERIFY(!m_session->mcpExportSourceHeldForTest());
+
+    // The finished callback the new session registered must still run too.
+    pvf::mcp2::notifyExportFinished();
+    QVERIFY(!second->mcpExportSourceHeldForTest());
+
+    // The old session's second stop (its destructor) is idempotent.
+    m_session->stopMcpServer();
     pvf::mcp2::clearInstalledExport();
 }
 

@@ -45,6 +45,23 @@ void setExportFinishedCallback(ExportFinishedCallback callback);
 // no editor is attached.
 void notifyExportFinished();
 
+// Editor-side ownership of the installer and finished-callback slots.  They
+// are process-wide, but a project switch constructs the next session (which
+// installs its own callbacks) before the old window closes; without an owner
+// the old session's late teardown would silently wipe the new registration.
+// The editor records itself here when it registers, and only clears the slots
+// while it is still the owner.
+void setExportSlotsOwner(const void* owner);
+
+// Clears the installer, the finished callback and the editor-installed export
+// snapshot (standalone/test providers are left alone, like
+// clearInstalledExport()) only while `owner` still owns the slots, and then
+// drops ownership.  Returns true when it cleared them; a second call from the
+// same session is a harmless no-op, as is a call from a session that no longer
+// owns the slots.  Doing the check and the clear under one lock keeps a stale
+// session from racing a new one.
+bool releaseExportSlotsIfOwner(const void* owner);
+
 // Editor side: installs the providers together with the project copy they
 // decode against, so export.video renders exactly this snapshot and never the
 // live document.  An empty provider leaves render2 placeholders for that layer.
