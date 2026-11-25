@@ -30,17 +30,16 @@ const QStringList& allowedSuffixes()
     return suffixes;
 }
 
-// export.status only ever reads a finished job: export.video runs the whole
-// encode on the serial tools/call lane, so no client can call status while it
-// is running.  The record therefore stores final numbers only.
+// export.status only ever reads a finished job: the record is filled under
+// jobMutex() and published as currentJob() in one critical section once the
+// encode returned, so a draft is never observable and the record is immutable
+// afterwards.
 struct ExportJobState
 {
     QString id;
     QString outputPath;
     qint64 startedAt = 0;
     qint64 finishedAt = 0;
-    // Internal guard for "one encode at a time"; never reported by status.
-    bool busy = false;
     bool ok = false;
     int framesWritten = 0;
     int totalFrames = 0;
@@ -61,6 +60,75 @@ std::shared_ptr<ExportJobState>& currentJob()
 {
     static std::shared_ptr<ExportJobState> job;
     return job;
+}
+
+// Process-wide "one export at a time" flag, guarded by jobMutex().  It is kept
+// separate from currentJob() on purpose: the slot must be claimed before the
+// editor's frame source is installed, while the job record stays invisible to
+// export.status until it is terminal.
+bool& exportBusy()
+{
+    static bool busy = false;
+    return busy;
+}
+
+// Owns the export slot for one call and always gives it back, including when
+// export2 throws through this frame (Service catches std::exception).  Without
+// it a single failed encode would leave the slot busy forever and every later
+// export.video would answer "conflict".
+struct ExportSlotGuard
+{
+    bool held = false;
+    // This call's record, kept private until publishFinishedJob() swaps it in
+    // as currentJob().  Every field write below happens while jobMutex() is
+    // held, so no thread can observe a non-trivial Qt field mid-update.
+    std::shared_ptr<ExportJobState> job;
+
+    ExportSlotGuard() = default;
+    ExportSlotGuard(const ExportSlotGuard&) = delete;
+    ExportSlotGuard& operator=(const ExportSlotGuard&) = delete;
+
+    ~ExportSlotGuard()
+    {
+        if (!held)
+            return;
+        std::lock_guard<std::mutex> lock(jobMutex());
+        exportBusy() = false;
+    }
+};
+
+// True when this call now owns the slot; on success the guard also holds a
+// fresh, still-unpublished job record built in the same critical section.
+bool claimExportSlot(ExportSlotGuard* guard, const QString& outputPath)
+{
+    std::lock_guard<std::mutex> lock(jobMutex());
+    if (exportBusy())
+        return false;
+    exportBusy() = true;
+    guard->held = true;
+    guard->job = std::make_shared<ExportJobState>();
+    guard->job->id = QStringLiteral("export-")
+                     + QString::number(QDateTime::currentMSecsSinceEpoch());
+    guard->job->outputPath = outputPath;
+    guard->job->startedAt = QDateTime::currentMSecsSinceEpoch();
+    return true;
+}
+
+// Publishes the terminal record: every field (including the non-trivial Qt
+// strings) is written while jobMutex() is held, and currentJob() is replaced
+// in the same critical section.  export.status therefore sees either the
+// previous finished job or this complete one, never a half-written draft.
+void publishFinishedJob(const std::shared_ptr<ExportJobState>& job,
+                        const export2::Result& encoded)
+{
+    std::lock_guard<std::mutex> lock(jobMutex());
+    job->finishedAt = QDateTime::currentMSecsSinceEpoch();
+    job->ok = encoded.ok;
+    job->framesWritten = encoded.framesWritten;
+    job->totalFrames = encoded.framesWritten;
+    job->error = encoded.error;
+    job->warnings = encoded.warnings;
+    currentJob() = job;
 }
 
 } // namespace
@@ -259,6 +327,15 @@ Result exportVideo(Tx& tx, const QJsonObject& args)
     if (tx.stopped)
         return stoppedByHuman();
 
+    // One encode per process, decided before anything is installed: a second
+    // call that reached the installer first would overwrite the frame source
+    // the running export is still decoding from (and its finish hook would
+    // clear it on the way out) only to return conflict afterwards.
+    ExportSlotGuard slot;
+    if (!claimExportSlot(&slot, outputPath))
+        return failure(QStringLiteral("conflict"),
+                       QStringLiteral("已有导出任务在进行中，先等它结束"));
+
     const QSize exportSize =
         outputSize.isEmpty()
             ? QSize(std::max(2, project.settings.width & ~1),
@@ -303,27 +380,6 @@ Result exportVideo(Tx& tx, const QJsonObject& args)
                          QStringLiteral("export_frame_providers_missing")}});
     }
 
-    std::shared_ptr<ExportJobState> job;
-    {
-        // The slot is process-wide; keep the one-encode-at-a-time invariant
-        // even though the serial tools/call lane already prevents an MCP
-        // client from starting a second export.
-        std::lock_guard<std::mutex> lock(jobMutex());
-        const std::shared_ptr<ExportJobState>& current = currentJob();
-        if (current && current->busy)
-        {
-            return failure(QStringLiteral("conflict"),
-                           QStringLiteral("已有导出任务在进行中，先等它结束"));
-        }
-        job = std::make_shared<ExportJobState>();
-        job->id = QStringLiteral("export-")
-                  + QString::number(QDateTime::currentMSecsSinceEpoch());
-        job->outputPath = outputPath;
-        job->startedAt = QDateTime::currentMSecsSinceEpoch();
-        job->busy = true;
-        currentJob() = job;
-    }
-
     export2::Options options;
     options.outputPath = outputPath;
     options.cameraUuid = cameraUuid;
@@ -340,13 +396,9 @@ Result exportVideo(Tx& tx, const QJsonObject& args)
     timer.start();
     const export2::Result encoded =
         export2::exportVideo(exportProject, tx.store->assets(), options);
-    job->busy = false;
-    job->finishedAt = QDateTime::currentMSecsSinceEpoch();
-    job->ok = encoded.ok;
-    job->framesWritten = encoded.framesWritten;
-    job->totalFrames = encoded.framesWritten;
-    job->error = encoded.error;
-    job->warnings = encoded.warnings;
+    // Terminal fields (and the current-job pointer) are written in one locked
+    // section; the record is read-only from here on.
+    publishFinishedJob(slot.job, encoded);
 
     if (!encoded.ok)
     {
@@ -363,7 +415,7 @@ Result exportVideo(Tx& tx, const QJsonObject& args)
                        details);
     }
 
-    QJsonObject data = jobJson(*job);
+    QJsonObject data = jobJson(*slot.job);
     data.insert(QStringLiteral("state"), QStringLiteral("done"));
     data.insert(QStringLiteral("width"), exportSize.width());
     data.insert(QStringLiteral("height"), exportSize.height());
@@ -387,22 +439,24 @@ Result exportStatus(Tx& tx, const QJsonObject& args)
     if (!readString(args, "jobId", &jobId, &error))
         return error;
 
-    std::shared_ptr<ExportJobState> job;
+    // Read the record under the same mutex that publishes it: no field is
+    // touched after publication, and status never sees a draft.
+    QJsonObject data;
     {
         std::lock_guard<std::mutex> lock(jobMutex());
-        job = currentJob();
+        const std::shared_ptr<ExportJobState>& job = currentJob();
+        if (!job)
+            return failure(QStringLiteral("not_available"),
+                           QStringLiteral("还没有已完成的导出任务"));
+        if (!jobId.isEmpty() && jobId != job->id)
+        {
+            return failure(QStringLiteral("invalid_argument"),
+                           QStringLiteral("jobId 与最近一次导出任务不符"),
+                           QJsonObject{{QStringLiteral("jobId"), job->id}});
+        }
+        data = jobJson(*job);
     }
-    if (!job)
-        return failure(QStringLiteral("not_available"),
-                       QStringLiteral("还没有已完成的导出任务"));
-    if (!jobId.isEmpty() && jobId != job->id)
-    {
-        return failure(QStringLiteral("invalid_argument"),
-                       QStringLiteral("jobId 与最近一次导出任务不符"),
-                       QJsonObject{{QStringLiteral("jobId"), job->id}});
-    }
-
-    return success(jobJson(*job));
+    return success(data);
 }
 
 } // namespace pvf::mcp2::detail

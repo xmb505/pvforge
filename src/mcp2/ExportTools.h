@@ -18,7 +18,8 @@ namespace pvf::mcp2::detail {
 Result exportVideo(Tx& tx, const QJsonObject& args);
 
 // export.status: reports the terminal state of the most recent export job.
-// A running job is never observable: export.video blocks the call lane.
+// A running job is never observable: export.video publishes the record only
+// once the encode returned.
 Result exportStatus(Tx& tx, const QJsonObject& args);
 
 } // namespace pvf::mcp2::detail

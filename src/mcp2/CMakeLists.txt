@@ -272,6 +272,9 @@ if(BUILD_TESTING)
         statusReportsLastJobAfterSuccess
         statusReportsTerminalFailure
         exportNotifiesFinishedOnEveryReturn
+        concurrentExportIsRefusedBeforeInstallingProviders
+        failedEncodeReleasesExportSlot
+        successfulExportReleasesInstalledProviders
         realExportWritesMp4
         realExportUsesInjectedFrameProviders
         placeholderFramesAreRefused
