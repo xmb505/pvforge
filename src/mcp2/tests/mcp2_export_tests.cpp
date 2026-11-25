@@ -24,6 +24,7 @@
 #include <QTemporaryDir>
 #include <QtTest>
 
+#include <stdexcept>
 #include <utility>
 
 using namespace pvf;
@@ -233,6 +234,9 @@ private slots:
     void statusReportsLastJobAfterSuccess();
     void statusReportsTerminalFailure();
     void exportNotifiesFinishedOnEveryReturn();
+    void concurrentExportIsRefusedBeforeInstallingProviders();
+    void failedEncodeReleasesExportSlot();
+    void successfulExportReleasesInstalledProviders();
     void realExportWritesMp4();
     void realExportUsesInjectedFrameProviders();
     void placeholderFramesAreRefused();
@@ -511,6 +515,202 @@ void Mcp2ExportTests::exportNotifiesFinishedOnEveryReturn()
     QCOMPARE(errorCode(fixture.call(QStringLiteral("export.video"), args)),
              QStringLiteral("internal_error"));
     QCOMPARE(finished, 2);
+}
+
+// The concurrency slot is claimed before any editor state is installed, so a
+// second export.video arriving while the first is encoding (here: re-entered
+// from the first export's frame provider) must answer conflict without calling
+// the installer, without registering a finish hook, and without letting
+// export.status see the running job as a fake terminal one.
+void Mcp2ExportTests::concurrentExportIsRefusedBeforeInstallingProviders()
+{
+    if (!h264EncoderAvailable())
+        QSKIP("ffmpeg 缺少 libx264，无法执行真实导出用例");
+
+    ExportProviderScope scope;
+    Fixture fixture;
+    QVERIFY(fixture.setupSimpleScene());
+    QVERIFY(!createAssetEntity(fixture, QLatin1Char('f'), AssetType::Video,
+                               QStringLiteral("视频"))
+                 .isEmpty());
+
+    const QJsonObject statusBefore =
+        fixture.call(QStringLiteral("export.status"), QJsonObject());
+
+    int installerCalls = 0;
+    int finished = 0;
+    bool nested = false;
+    bool installerUntouched = false;
+    bool finishUntouched = false;
+    bool statusUnchanged = false;
+    QJsonObject nestedResult;
+
+    mcp2::setExportFinishedCallback([&finished] { ++finished; });
+    mcp2::setExportFrameProviders(
+        [&](const Uuid&, double) {
+            if (!nested)
+            {
+                nested = true;
+                // A job is running: status must still report the previous
+                // terminal one, never a draft with ok=false/error="".
+                const QJsonObject statusDuring =
+                    fixture.call(QStringLiteral("export.status"), QJsonObject());
+                statusUnchanged = statusDuring == statusBefore;
+
+                const int installerBefore = installerCalls;
+                nestedResult = fixture.call(
+                    QStringLiteral("export.video"),
+                    argsFor(fixture.temp.filePath(
+                        QStringLiteral("nested.mp4"))));
+                installerUntouched = installerCalls == installerBefore;
+                // The refused call must not have registered a FinishNotifier:
+                // only the outer export releases the editor snapshot.
+                finishUntouched = finished == 0;
+            }
+            return redFrame();
+        },
+        [](const Uuid&, double) { return redFrame(); });
+    mcp2::setExportFrameProviderInstaller(
+        [&installerCalls](int, int, QSize) {
+            ++installerCalls;
+            return true;
+        });
+
+    QJsonObject args = argsFor(fixture.temp.filePath(QStringLiteral("outer.mp4")));
+    args.insert(QStringLiteral("startFrame"), 0);
+    args.insert(QStringLiteral("endFrame"), 9);
+    args.insert(QStringLiteral("crf"), 35);
+    const QJsonObject outer = fixture.call(QStringLiteral("export.video"), args);
+    QVERIFY2(outer.value(QStringLiteral("ok")).toBool(),
+             qPrintable(errorCode(outer) + QStringLiteral(": ")
+                        + errorMessage(outer)));
+    QVERIFY(QFileInfo::exists(
+        fixture.temp.filePath(QStringLiteral("outer.mp4"))));
+
+    QCOMPARE(errorCode(nestedResult), QStringLiteral("conflict"));
+    QVERIFY(errorMessage(nestedResult).contains(
+        QStringLiteral("已有导出任务")));
+    QVERIFY2(installerUntouched,
+             "并发导出在 installer 之前就应返回 conflict");
+    QVERIFY2(finishUntouched,
+             "被拒绝的导出不应注册 FinishNotifier");
+    QVERIFY2(statusUnchanged,
+             "编码期间 export.status 读到了未完成的 job");
+    // Only the outer export installed a frame source and fired the hook.
+    QCOMPARE(installerCalls, 1);
+    QCOMPARE(finished, 1);
+    QVERIFY(!QFileInfo::exists(
+        fixture.temp.filePath(QStringLiteral("nested.mp4"))));
+}
+
+// An exception escaping export2 (Service catches std::exception) must not
+// leave the process-wide slot busy forever: the RAII guard releases it while
+// the stack unwinds, so the next export runs instead of reporting conflict.
+void Mcp2ExportTests::failedEncodeReleasesExportSlot()
+{
+    if (!h264EncoderAvailable())
+        QSKIP("ffmpeg 缺少 libx264，无法执行真实导出用例");
+
+    ExportProviderScope scope;
+    Fixture fixture;
+    QVERIFY(fixture.setupSimpleScene());
+    QVERIFY(!createAssetEntity(fixture, QLatin1Char('e'), AssetType::Video,
+                               QStringLiteral("视频"))
+                 .isEmpty());
+
+    int finished = 0;
+    bool throwArmed = true;
+    mcp2::setExportFinishedCallback([&finished] { ++finished; });
+    mcp2::setExportFrameProviders(
+        [&throwArmed](const Uuid&, double) -> QImage {
+            if (throwArmed)
+            {
+                throwArmed = false;
+                throw std::runtime_error("injected provider failure");
+            }
+            return redFrame();
+        },
+        [](const Uuid&, double) { return redFrame(); });
+
+    const QJsonObject statusBefore =
+        fixture.call(QStringLiteral("export.status"), QJsonObject());
+    QJsonObject args =
+        argsFor(fixture.temp.filePath(QStringLiteral("throwing.mp4")));
+    args.insert(QStringLiteral("startFrame"), 0);
+    args.insert(QStringLiteral("endFrame"), 9);
+    const QJsonObject failed =
+        fixture.call(QStringLiteral("export.video"), args);
+    QCOMPARE(errorCode(failed), QStringLiteral("internal_error"));
+    QVERIFY(errorMessage(failed).contains(
+        QStringLiteral("injected provider failure")));
+    // Unwinding still ran the finish hook exactly once.
+    QCOMPARE(finished, 1);
+    // No job is published for an aborted encode: status still reports the
+    // previous terminal record, not a half-written draft.
+    const QJsonObject statusAfterFailure =
+        fixture.call(QStringLiteral("export.status"), QJsonObject());
+    QCOMPARE(statusAfterFailure, statusBefore);
+
+    // The slot must be free again; a conflict here means the exception left
+    // busy stuck at true.
+    QJsonObject retry =
+        argsFor(fixture.temp.filePath(QStringLiteral("retry.mp4")));
+    retry.insert(QStringLiteral("startFrame"), 0);
+    retry.insert(QStringLiteral("endFrame"), 9);
+    const QJsonObject retried =
+        fixture.call(QStringLiteral("export.video"), retry);
+    QVERIFY2(retried.value(QStringLiteral("ok")).toBool(),
+             qPrintable(errorCode(retried) + QStringLiteral(": ")
+                        + errorMessage(retried)));
+    QCOMPARE(finished, 2);
+}
+
+// A successful export must give the editor its snapshot back: the finish hook
+// runs on return and no installed provider survives the call.
+void Mcp2ExportTests::successfulExportReleasesInstalledProviders()
+{
+    if (!h264EncoderAvailable())
+        QSKIP("ffmpeg 缺少 libx264，无法执行真实导出用例");
+
+    ExportProviderScope scope;
+    Fixture fixture;
+    QVERIFY(fixture.setupSimpleScene());
+    QVERIFY(!createAssetEntity(fixture, QLatin1Char('d'), AssetType::Video,
+                               QStringLiteral("视频"))
+                 .isEmpty());
+
+    int finished = 0;
+    mcp2::setExportFinishedCallback([&finished] { ++finished; });
+    model::Project snapshot = fixture.store->project();
+    mcp2::setExportFrameProviderInstaller(
+        [&snapshot](int, int, QSize) {
+            mcp2::setInstalledExport(
+                snapshot,
+                [](const Uuid&, double) { return redFrame(); },
+                [](const Uuid&, double) { return redFrame(); });
+            return true;
+        });
+
+    QJsonObject args =
+        argsFor(fixture.temp.filePath(QStringLiteral("released.mp4")));
+    args.insert(QStringLiteral("startFrame"), 0);
+    args.insert(QStringLiteral("endFrame"), 9);
+    args.insert(QStringLiteral("crf"), 35);
+    const QJsonObject exported =
+        fixture.call(QStringLiteral("export.video"), args);
+    QVERIFY2(exported.value(QStringLiteral("ok")).toBool(),
+             qPrintable(errorCode(exported) + QStringLiteral(": ")
+                        + errorMessage(exported)));
+
+    // The editor's release hook ran on the ordinary return path...
+    QCOMPARE(finished, 1);
+    // ...and the installed snapshot is gone, so a later export cannot pick up
+    // providers that decode this one's project.
+    model::Project leftover;
+    render2::FrameProvider videoFrame;
+    render2::FrameProvider htmlFrame;
+    QVERIFY(!mcp2::takeExportFrameProviders(&leftover, &videoFrame,
+                                            &htmlFrame));
 }
 
 void Mcp2ExportTests::realExportWritesMp4()
