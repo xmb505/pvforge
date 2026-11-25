@@ -42,6 +42,7 @@ private slots:
     void mcpExportFrameProvidersAreWired();
     void mcpExportFrameSourceReleasedAfterExport();
     void oldSessionStopKeepsNewSessionExportSlots();
+    void ownerStopReleasesExportSlots();
 
 private:
     pvf::Uuid addEntity(const QString& name, int start, int end,
@@ -174,6 +175,29 @@ void AppEditActionsTests::oldSessionStopKeepsNewSessionExportSlots()
     pvf::mcp2::notifyExportFinished();
 
     pvf::mcp2::setExportFrameProviderInstaller({});
+    pvf::mcp2::clearInstalledExport();
+}
+
+void AppEditActionsTests::ownerStopReleasesExportSlots()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    pvf::EditorSession::setMcpConfigPathForTest(temp.filePath(q("mcp.json")));
+
+    pvf::model::ProjectSettings settings;
+    settings.name = q("app-edit-owner-stop");
+    QString error;
+    auto session = pvf::EditorSession::createProject(
+        temp.filePath(q("owner-stop.pvproj")), settings, &error, false);
+    QVERIFY2(session != nullptr, qPrintable(error));
+    QVERIFY(pvf::mcp2::exportFrameProviderInstaller());
+    QVERIFY(pvf::mcp2::exportFinishedCallback());
+
+    // The owner's own stop must release the process-wide slots instead of
+    // leaving lambdas that capture this session alive for the next export.
+    session->stopMcpServer();
+    QVERIFY(!pvf::mcp2::exportFrameProviderInstaller());
+    QVERIFY(!pvf::mcp2::exportFinishedCallback());
     pvf::mcp2::clearInstalledExport();
 }
 
