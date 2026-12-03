@@ -147,13 +147,13 @@ jobs:
           # --no-tests=error only catches "nothing matched"; assert the exact
           # count so a renamed/removed case cannot silently shrink coverage.
           [ "$(ctest --test-dir build -N -R '^pvf\.(self-test|solver-convert-test|mcp-bridge-test)$' \
-               | grep -c 'Test #')" = 3 ]
+               | grep -cE '^ *Test +#')" = 3 ]
           # The PowerShell zip backend has no other coverage; these two cases
           # build and import a .pvhtml bundle on the real Windows host.
           ctest --test-dir build --output-on-failure --no-tests=error \
             -R '^assets\.pvhtml(Zip|Directory)Import$'
           [ "$(ctest --test-dir build -N -R '^assets\.pvhtml(Zip|Directory)Import$' \
-               | grep -c 'Test #')" = 2 ]
+               | grep -cE '^ *Test +#')" = 2 ]
 
       - name: 测试日志（失败时）
         if: failure()
