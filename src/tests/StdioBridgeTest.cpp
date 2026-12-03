@@ -547,7 +547,10 @@ int mcpBridgeTest()
                                     .arg(unusedPort));
         deadEndpoint.token = QByteArrayLiteral("dead-token");
         McpStdioBridge deadBridge(deadEndpoint);
-        deadBridge.setTimeoutMs(3000);
+        // The first QNetworkAccessManager request can be slower on Windows
+        // (cold network stack / AV scanning), so give the connection refusal
+        // more room than the live-server cases.
+        deadBridge.setTimeoutMs(8000);
         QVector<QByteArray> deadMessages;
         QObject::connect(&deadBridge, &McpStdioBridge::messageReady,
                          [&deadMessages](const QByteArray& message) {
@@ -556,8 +559,19 @@ int mcpBridgeTest()
         failIf(!deadBridge.submitLine(QByteArrayLiteral(
                    R"({"jsonrpc":"2.0","id":99,"method":"initialize","params":{}})")),
                QStringLiteral("connection-failure request was rejected locally"));
-        failIf(!waitFor([&deadMessages] { return deadMessages.size() >= 1; }, 3000),
-               QStringLiteral("connection failure produced no JSON-RPC error"));
+        if (!waitFor([&deadMessages] { return deadMessages.size() >= 1; }, 5000))
+        {
+            // Distinguish "slow" from "never": keep pumping the event loop a
+            // little longer and report how many messages eventually arrive.
+            for (int i = 0; i < 40; ++i)
+            {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+                QThread::msleep(50);
+            }
+            std::fprintf(stderr, "mcp-bridge-test: dead-endpoint late messages=%d\n",
+                         int(deadMessages.size()));
+            fail(QStringLiteral("connection failure produced no JSON-RPC error"));
+        }
         const QByteArray deadResponse = deadMessages.value(0);
         const QJsonObject deadObject =
             QJsonDocument::fromJson(deadResponse).object();
