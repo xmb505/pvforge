@@ -860,6 +860,16 @@ bool HtmlFrameService::start(QString* error)
     if (m_frontendWorker || m_cacheWorker || m_diskWorker || m_finalWorker)
         stop();
 
+    // stop() clears the shared alive flag so stale workers become no-ops, and
+    // it joins all of them when called from the owning thread (which start()
+    // is). Revive the flag before spawning the new generation, otherwise every
+    // frame would be silently dropped and service.frame() returns an empty
+    // "HTML frame failed" after a restart.
+    {
+        QMutexLocker stateLock(&m_shared->mutex);
+        m_shared->alive.store(true, std::memory_order_release);
+    }
+
     if (!m_memory)
     {
         m_memory = std::make_unique<htmlcache::MemoryCache>(m_memoryBytes);
