@@ -479,7 +479,8 @@ bool HtmlBrowser::start(const BrowserStartOptions& options, QString* error)
         }
 
         QString readinessError;
-        if (!waitForBrowserVersion(qMax(1000, options.timeoutMs), &readinessError))
+        if (!waitForBrowserVersion(qMax(1000, options.timeoutMs * 2),
+                                   &readinessError))
         {
             delete m_cdp;
             m_cdp = nullptr;
@@ -511,7 +512,8 @@ bool HtmlBrowser::start(const BrowserStartOptions& options, QString* error)
         // The loopback transport has no stdio readiness signal beyond the
         // "DevTools listening" line, so prove the socket with one round trip.
         QString readinessError;
-        if (!waitForBrowserVersion(qMax(1000, options.timeoutMs), &readinessError))
+        if (!waitForBrowserVersion(qMax(1000, options.timeoutMs * 2),
+                                   &readinessError))
         {
             delete m_cdp;
             m_cdp = nullptr;

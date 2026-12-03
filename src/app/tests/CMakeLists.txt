@@ -82,6 +82,7 @@ function(pvf_add_app_html_test name source)
             "QT_QPA_PLATFORM=offscreen;QT_IM_MODULE=none;XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/test-config"
         TIMEOUT 300
         SKIP_RETURN_CODE 77
+        RESOURCE_LOCK pvforge_chrome
         LABELS "app;core"
     )
 endfunction()
