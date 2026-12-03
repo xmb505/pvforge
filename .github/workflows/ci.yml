@@ -131,6 +131,12 @@ jobs:
 
       - name: 平台中立自检
         run: |
+          # Raw run first so the job log still contains the test's own
+          # diagnostics even if CTest's capture misbehaves on Windows.
+          set +e
+          ./build/pvforge-tests.exe --mcp-bridge-test 2>&1
+          echo "mcp-bridge-test exit=$?"
+          set -e
           # mcp-bridge-test exercises the Windows stdio bridge against a mock
           # HTTP endpoint; solver-convert-test is the one functional UI case.
           ctest --test-dir build --output-on-failure -V --no-tests=error \

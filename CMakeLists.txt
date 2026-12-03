@@ -239,6 +239,9 @@ if(WIN32)
     # forwards to main()) for executable targets with this property. Linking
     # Qt6::EntryPoint by hand would fail -- that target does not exist.
     set_target_properties(pvforge PROPERTIES WIN32_EXECUTABLE TRUE)
+    # Only the GUI executable needs the AttachConsole() shim in main.cpp; the
+    # console pvforge-tests must keep CTest's stdout/stderr redirects intact.
+    target_compile_definitions(pvforge PRIVATE PVFORGE_GUI)
 endif()
 
 if(PVFORGE_BUILD_SELF_TESTS)

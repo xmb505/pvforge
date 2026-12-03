@@ -31,7 +31,7 @@
 
 int main(int argc, char* argv[])
 {
-#if defined(Q_OS_WIN)
+#if defined(Q_OS_WIN) && defined(PVFORGE_GUI)
     // The editor is a GUI-subsystem executable, so it starts without a console
     // and qInfo/qCritical would vanish when the user runs `pvforge.exe --shot`
     // or `--open` from a terminal. Attach to the parent console when there is
