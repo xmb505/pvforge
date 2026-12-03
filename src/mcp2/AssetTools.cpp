@@ -80,16 +80,34 @@ bool writeAssetName(const assets::StoredAsset& asset, const QString& name,
 QString normalizedPath(const QFileInfo& info)
 {
     const QString canonical = info.canonicalFilePath();
-    return canonical.isEmpty() ? QDir::cleanPath(info.absoluteFilePath())
-                               : canonical;
+    return QDir::fromNativeSeparators(
+        canonical.isEmpty() ? QDir::cleanPath(info.absoluteFilePath()) : canonical);
+}
+
+// True when `target` is `base` or lives below it.  Windows paths are
+// case-insensitive, so a literal startsWith() would let C:\Windows or a
+// differently-cased project root slip through the guards below.
+bool pathWithin(const QString& basePath, const QString& targetPath)
+{
+    QString base = basePath;
+    while (base.size() > 1 && base.endsWith(QLatin1Char('/')))
+        base.chop(1);
+    if (base.isEmpty())
+        return false;
+#if defined(Q_OS_WIN)
+    const Qt::CaseSensitivity mode = Qt::CaseInsensitive;
+#else
+    const Qt::CaseSensitivity mode = Qt::CaseSensitive;
+#endif
+    return targetPath.compare(base, mode) == 0
+           || targetPath.startsWith(base + QLatin1Char('/'), mode);
 }
 
 bool isInsideProject(const QString& root, const QFileInfo& source)
 {
     const QString base = normalizedPath(QFileInfo(root));
     const QString target = normalizedPath(source);
-    return target == base
-           || target.startsWith(base + QLatin1Char('/'));
+    return pathWithin(base, target);
 }
 
 // Credentials, keys and browser profiles must never be copied into a project
@@ -118,13 +136,34 @@ bool isSensitivePath(const QString& canonicalPath)
     const QString home = QDir::homePath();
     for (const QString& relative : homeRelative)
     {
-        const QString base = home + QLatin1Char('/') + relative;
-        if (canonicalPath == base
-            || canonicalPath.startsWith(base + QLatin1Char('/')))
+        // pathWithin() is case-insensitive on Windows, where .ssh and .SSH
+        // name the same directory.
+        if (pathWithin(home + QLatin1Char('/') + relative, canonicalPath))
+            return true;
+    }
+
+#if defined(Q_OS_WIN)
+    // Windows keeps browser profiles, saved credentials and the OS itself in
+    // well-known per-machine or per-user directories. They are just as
+    // sensitive as ~/.config and /etc are on Unix.
+    static const QStringList windowsDirectories = {
+        qEnvironmentVariable("SystemRoot"),
+        qEnvironmentVariable("ProgramFiles"),
+        qEnvironmentVariable("ProgramFiles(x86)"),
+        qEnvironmentVariable("ProgramData"),
+        qEnvironmentVariable("APPDATA"),
+        qEnvironmentVariable("LOCALAPPDATA"),
+    };
+    for (const QString& base : windowsDirectories)
+    {
+        if (!base.isEmpty()
+            && pathWithin(QDir::cleanPath(QDir::fromNativeSeparators(base)),
+                          canonicalPath))
         {
             return true;
         }
     }
+#endif
 
     static const QStringList systemDirectories = {
         QStringLiteral("/etc"),  QStringLiteral("/root"), QStringLiteral("/proc"),

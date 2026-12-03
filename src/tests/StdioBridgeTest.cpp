@@ -375,9 +375,15 @@ int mcpBridgeTest()
     failIf(!writeEndpointFile(endpointPath, fileJson, true),
            QStringLiteral("cannot restore the valid endpoint file"));
 
+    // POSIX ownership/mode/symlink guarantees. Windows has no mode bits;
+    // QFile::setPermissions only maps to the read-only attribute, and
+    // QFile::link() creates a shortcut rather than a symbolic link, so the
+    // platform-aware checks live in StdioBridge.cpp instead.
+    McpEndpoint insecureEndpoint;
+
+#if defined(Q_OS_UNIX)
     failIf(!writeEndpointFile(endpointPath, fileJson, false),
            QStringLiteral("cannot change the endpoint file to mode 0644"));
-    McpEndpoint insecureEndpoint;
     error.clear();
     failIf(loadMcpEndpointFile(endpointPath, &insecureEndpoint, &error),
            QStringLiteral("endpoint file with mode 0644 was accepted"));
@@ -402,6 +408,8 @@ int mcpBridgeTest()
            QStringLiteral("symlinked endpoint file was accepted"));
     failIf(!error.contains(QStringLiteral("symbolic link")),
            QStringLiteral("symlink error is unclear: %1").arg(error));
+
+#endif
 
     error.clear();
     failIf(loadMcpEndpointFile(tempDir.filePath(QStringLiteral("missing.json")),

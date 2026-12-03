@@ -18,6 +18,12 @@
 #include <QTimer>
 #include <QUrl>
 
+#include "common/ConsoleProcess.h"
+
+#ifdef Q_OS_WIN
+#include <QSettings>
+#endif
+
 #include <cerrno>
 #include <cstring>
 
@@ -34,6 +40,15 @@ namespace {
 
 const QStringList& probeNames()
 {
+#ifdef Q_OS_WIN
+    // Windows installs never put the browser on PATH, but Edge ships with the
+    // OS, so it is the fallback that always exists next to Chrome/Chromium.
+    static const QStringList names{
+        QStringLiteral("chrome.exe"),
+        QStringLiteral("msedge.exe"),
+        QStringLiteral("chromium.exe"),
+        QStringLiteral("brave.exe")};
+#else
     static const QStringList names{
         QStringLiteral("google-chrome"),
         QStringLiteral("google-chrome-stable"),
@@ -41,18 +56,73 @@ const QStringList& probeNames()
         QStringLiteral("microsoft-edge-stable"),
         QStringLiteral("chromium"),
         QStringLiteral("chromium-browser")};
+#endif
     return names;
 }
 
 QStringList knownPaths()
 {
+#ifdef Q_OS_WIN
+    QStringList paths;
+    const QString programFiles = qEnvironmentVariable("ProgramFiles");
+    const QString programFilesX86 = qEnvironmentVariable("ProgramFiles(x86)");
+    const QString localAppData = qEnvironmentVariable("LOCALAPPDATA");
+    auto add = [&paths](const QString& base, const QString& relative) {
+        if (!base.isEmpty())
+            paths.append(base + QLatin1Char('/') + relative);
+    };
+    for (const QString& base : {programFiles, programFilesX86, localAppData})
+    {
+        add(base, QStringLiteral("Google/Chrome/Application/chrome.exe"));
+        add(base, QStringLiteral("Microsoft/Edge/Application/msedge.exe"));
+        add(base, QStringLiteral("Chromium/Application/chrome.exe"));
+        add(base, QStringLiteral("BraveSoftware/Brave-Browser/Application/brave.exe"));
+    }
+    return paths;
+#else
     return {
         QStringLiteral("/opt/google/chrome/google-chrome"),
         QStringLiteral("/opt/google/chrome/chrome"),
         QStringLiteral("/opt/microsoft/msedge/msedge"),
         QStringLiteral("/snap/bin/chromium"),
     };
+#endif
 }
+
+#ifdef Q_OS_WIN
+// Chrome and Edge register their real executable under the registry's App
+// Paths key, which survives a non-default install drive and a PATH that does
+// not contain the browser. The key's default value (the registry "(Default)"
+// entry) is addressed with the special "." key name QSettings reserves for it.
+QString registryExecutable(const QString& executableName)
+{
+    const QString suffix =
+        QStringLiteral("\\Microsoft\\Windows\\CurrentVersion\\App Paths\\") + executableName;
+    const QStringList keys{
+        QStringLiteral("HKEY_CURRENT_USER\\SOFTWARE") + suffix,
+        QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE") + suffix,
+        QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\WOW6432Node") + suffix,
+    };
+
+    for (const QString& key : keys)
+    {
+        QSettings settings(key, QSettings::NativeFormat);
+        if (settings.status() != QSettings::NoError)
+            continue;
+        QString value = settings.value(QStringLiteral(".")).toString().trimmed();
+        // App Paths values are usually quoted when the path has spaces.
+        if (value.size() >= 2 && value.startsWith(QLatin1Char('"'))
+            && value.endsWith(QLatin1Char('"')))
+            value = value.mid(1, value.size() - 2).trimmed();
+        if (value.isEmpty())
+            continue;
+        const QFileInfo info(value);
+        if (info.exists() && info.isFile() && info.isExecutable())
+            return info.absoluteFilePath();
+    }
+    return QString();
+}
+#endif
 
 bool hasArguments(const QStringList& arguments, const QString& flag)
 {
@@ -131,6 +201,17 @@ QString HtmlBrowser::detectExecutable(const QString& explicitPath)
         if (!path.isEmpty())
             return path;
     }
+#ifdef Q_OS_WIN
+    // PATH rarely contains the browser on Windows; the App Paths registration
+    // is the authoritative install location, so it is consulted before the
+    // hard-coded Program Files guesses.
+    for (const QString& name : probeNames())
+    {
+        const QString path = registryExecutable(name);
+        if (!path.isEmpty())
+            return path;
+    }
+#endif
     for (const QString& path : knownPaths())
     {
         const QFileInfo info(path);
@@ -140,11 +221,38 @@ QString HtmlBrowser::detectExecutable(const QString& explicitPath)
     return QString();
 }
 
+#ifdef Q_OS_WIN
+// Never let CreateProcess resolve a bare "taskkill" (the current directory is
+// searched first, and the editor's cwd is attacker-influenced when the project
+// or the unpacked release lives in e.g. the Downloads folder).
+QString taskkillExecutable()
+{
+    const QString systemRoot = qEnvironmentVariable("SystemRoot").trimmed();
+    if (!systemRoot.isEmpty())
+    {
+        const QString path =
+            QDir::fromNativeSeparators(systemRoot)
+            + QStringLiteral("/System32/taskkill.exe");
+        const QFileInfo info(path);
+        if (info.exists() && info.isFile() && info.isExecutable())
+            return path;
+    }
+    return QStandardPaths::findExecutable(QStringLiteral("taskkill.exe"));
+}
+#endif
+
 QString HtmlBrowser::installHint()
 {
+#ifdef Q_OS_WIN
+    return QStringLiteral(
+        "No Chromium-based browser found. Microsoft Edge ships with Windows "
+        "and is used as a fallback; otherwise install Google Chrome or "
+        "Chromium, or set an explicit executable path in Settings > HTML.");
+#else
     return QStringLiteral(
         "No Chromium-based browser found. Install Google Chrome, Microsoft Edge or "
         "Chromium, or set an explicit executable path in Settings > HTML.");
+#endif
 }
 
 bool HtmlBrowser::start(const QString& executable, QString* error)
@@ -186,14 +294,13 @@ bool HtmlBrowser::start(const BrowserStartOptions& options, QString* error)
     m_lastError.clear();
     m_wsUrl.clear();
     m_usingPipe = usePipeTransport();
-
-    QProcess versionProcess;
-    versionProcess.start(executable, {QStringLiteral("--version")});
-    if (versionProcess.waitForFinished(3000))
+    if (!m_usingPipe)
     {
-        QByteArray versionOutput = versionProcess.readAllStandardOutput();
-        versionOutput += versionProcess.readAllStandardError();
-        m_version = QString::fromUtf8(versionOutput).trimmed();
+        // No fd 3/4 inherited channel on this platform: Chrome exposes an
+        // unauthenticated DevTools listener on a loopback port instead. Keep
+        // the trade-off visible in the log rather than silently downgrading.
+        qWarning("pvforge: the browser DevTools transport is an unauthenticated "
+                 "loopback WebSocket (no fd 3/4 pipe on this platform)");
     }
 
     m_userDataDir = std::make_unique<QTemporaryDir>(
@@ -371,13 +478,13 @@ bool HtmlBrowser::start(const BrowserStartOptions& options, QString* error)
                             .arg(connectError));
         }
 
-        QString pipeError;
-        if (!waitForPipeReady(qMax(1000, options.timeoutMs), &pipeError))
+        QString readinessError;
+        if (!waitForBrowserVersion(qMax(1000, options.timeoutMs), &readinessError))
         {
             delete m_cdp;
             m_cdp = nullptr;
             cleanupProcess();
-            return fail(pipeError);
+            return fail(readinessError);
         }
     }
     else
@@ -399,6 +506,17 @@ bool HtmlBrowser::start(const BrowserStartOptions& options, QString* error)
             return fail(
                 QStringLiteral("cannot connect to the browser DevTools endpoint: %1")
                     .arg(connectError));
+        }
+
+        // The loopback transport has no stdio readiness signal beyond the
+        // "DevTools listening" line, so prove the socket with one round trip.
+        QString readinessError;
+        if (!waitForBrowserVersion(qMax(1000, options.timeoutMs), &readinessError))
+        {
+            delete m_cdp;
+            m_cdp = nullptr;
+            cleanupProcess();
+            return fail(readinessError);
         }
     }
 
@@ -517,12 +635,13 @@ qint64 HtmlBrowser::browserProcessId() const
     return m_process ? m_process->processId() : 0;
 }
 
-bool HtmlBrowser::waitForPipeReady(int timeoutMs, QString* error)
+bool HtmlBrowser::waitForBrowserVersion(int timeoutMs, QString* error)
 {
     struct ReadyState
     {
         bool done = false;
         bool ok = false;
+        QString product;
         QString error;
     };
     auto state = std::make_shared<ReadyState>();
@@ -540,16 +659,16 @@ bool HtmlBrowser::waitForPipeReady(int timeoutMs, QString* error)
             loop.quit();
     });
 
-    // Browser.getVersion checks that the pipe is actually connected in both
-    // directions; pipe mode has no "DevTools listening" line to wait for.
+    // Browser.getVersion checks that the DevTools transport works in both
+    // directions (the inherited pipe on Unix, the loopback WebSocket on
+    // Windows) and yields the product string used by the frame-cache key.
     m_cdp->call(QStringLiteral("Browser.getVersion"), QJsonObject{}, QString(),
                 qMax(1000, timeoutMs),
                 [state, loopGuard](const QJsonObject& result, const QString& callError) {
                     state->done = true;
-                    state->ok = callError.isEmpty()
-                                && !result.value(QStringLiteral("product"))
-                                        .toString()
-                                        .isEmpty();
+                    state->product =
+                        result.value(QStringLiteral("product")).toString();
+                    state->ok = callError.isEmpty() && !state->product.isEmpty();
                     state->error = callError;
                     if (loopGuard)
                         loopGuard->quit();
@@ -562,7 +681,10 @@ bool HtmlBrowser::waitForPipeReady(int timeoutMs, QString* error)
     processWatch.stop();
 
     if (state->done && state->ok)
+    {
+        m_version = state->product;
         return true;
+    }
 
     QByteArray output;
     readProcessOutput(&output);
@@ -571,17 +693,17 @@ bool HtmlBrowser::waitForPipeReady(int timeoutMs, QString* error)
     {
         if (m_process && m_process->state() == QProcess::NotRunning)
         {
-            *error = QStringLiteral("browser exited before the DevTools pipe was ready: %1")
+            *error = QStringLiteral("browser exited before DevTools was ready: %1")
                          .arg(detail);
         }
         else if (!state->error.isEmpty())
         {
-            *error = QStringLiteral("the browser DevTools pipe is not responding: %1")
+            *error = QStringLiteral("the browser DevTools transport is not responding: %1")
                          .arg(state->error);
         }
         else
         {
-            *error = QStringLiteral("timed out waiting for the browser DevTools pipe");
+            *error = QStringLiteral("timed out waiting for the browser DevTools transport");
         }
         if (!detail.isEmpty() && !error->contains(detail))
             *error += QStringLiteral(" (%1)").arg(detail);
@@ -678,6 +800,30 @@ void HtmlBrowser::cleanupProcess()
         const qint64 pid = m_process->processId();
         if (pid > 0)
             ::kill(-pid, SIGKILL);
+#endif
+#ifdef Q_OS_WIN
+        // QProcess::kill() only stops the browser process itself; Chrome's
+        // renderer and GPU children would stay behind (Windows has no process
+        // groups). taskkill /T walks the whole tree before the fallback kill.
+        const qint64 pid = m_process->processId();
+        if (pid > 0)
+        {
+            const QString taskkill = taskkillExecutable();
+            if (!taskkill.isEmpty())
+            {
+                QProcess treeKill;
+                pvf::hideConsoleWindow(treeKill);
+                treeKill.start(taskkill, {QStringLiteral("/PID"),
+                                          QString::number(pid),
+                                          QStringLiteral("/T"),
+                                          QStringLiteral("/F")});
+                if (!treeKill.waitForFinished(1500))
+                {
+                    treeKill.kill();
+                    treeKill.waitForFinished(300);
+                }
+            }
+        }
 #endif
         m_process->kill();
         if (!m_process->waitForFinished(3000))

@@ -206,11 +206,19 @@ ExportDialog::ExportDialog(const model::Project& project,
     m_encoder->setObjectName(QStringLiteral("exportEncoderCombo"));
     m_encoder->addItem(QStringLiteral("H.264 软件（libx264，兼容）"),
                        QStringLiteral("libx264"));
+#ifdef Q_OS_LINUX
+    // h264_vaapi is a Linux/VAAPI encoder; offering it on Windows or macOS
+    // would only produce "encoder_unavailable" at export time.
     m_encoder->addItem(QStringLiteral("H.264 硬件（h264_vaapi，占用 GPU）"),
                        QStringLiteral("h264_vaapi"));
+#endif
     const int storedEncoder =
         stored.value(QStringLiteral("export/encoder"), 0).toInt();
+#if defined(Q_OS_LINUX)
     m_encoder->setCurrentIndex(storedEncoder == 1 ? 1 : 0);
+#else
+    m_encoder->setCurrentIndex(0);
+#endif
     form->addRow(QStringLiteral("编码器"), m_encoder);
 
     m_preset = new QComboBox(this);

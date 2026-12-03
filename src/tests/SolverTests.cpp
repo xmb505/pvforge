@@ -4,6 +4,18 @@
 
 namespace {
 
+// Solver self-tests save review screenshots. Keep the historical Linux path,
+// but resolve it under the per-user temp directory on Windows, where "/tmp"
+// means "<current drive>:\tmp" and may not be creatable (also under CI).
+QString screenshotRoot()
+{
+#ifdef Q_OS_WIN
+    return QDir::tempPath() + QStringLiteral("/opencode");
+#else
+    return QStringLiteral("/tmp/opencode");
+#endif
+}
+
 int solverUiTest(QApplication& app)
 {
     Q_UNUSED(app);
@@ -388,9 +400,9 @@ int solverUiTest(QApplication& app)
     QApplication::processEvents();
     viewport->repaint();
     QApplication::processEvents();
-    QDir().mkpath(QStringLiteral("/tmp/opencode"));
+    QDir().mkpath(screenshotRoot());
     const QString screenshot =
-        QStringLiteral("/tmp/opencode/pvforge-solver-preview.png");
+        screenshotRoot() + QStringLiteral("/pvforge-solver-preview.png");
     if (!window->grab().save(screenshot))
     {
         qCritical() << "solver-ui-test: screenshot failed" << screenshot;
@@ -738,11 +750,11 @@ int solverMiniPreviewTest(QApplication& app)
         || !check(!mini->isTruncated(),
                   QStringLiteral("early capture reported as truncated")))
         return 1;
-    QDir().mkpath(QStringLiteral("/tmp/opencode"));
+    QDir().mkpath(screenshotRoot());
     mini->repaint();
     QApplication::processEvents();
     if (!mini->grab().save(
-            QStringLiteral("/tmp/opencode/pvforge-solver-mini-overlap.png")))
+            screenshotRoot() + QStringLiteral("/pvforge-solver-mini-overlap.png")))
     {
         qCritical() << "solver-mini-preview-test: overlap screenshot failed";
         return 1;
@@ -934,9 +946,9 @@ int solverMiniPreviewTest(QApplication& app)
     QApplication::processEvents();
     mini->repaint();
     QApplication::processEvents();
-    QDir().mkpath(QStringLiteral("/tmp/opencode"));
+    QDir().mkpath(screenshotRoot());
     const QString screenshot =
-        QStringLiteral("/tmp/opencode/pvforge-solver-mini.png");
+        screenshotRoot() + QStringLiteral("/pvforge-solver-mini.png");
     if (!window->grab().save(screenshot))
     {
         qCritical() << "solver-mini-preview-test: screenshot failed" << screenshot;
@@ -1547,9 +1559,9 @@ int solverConvertTest(QApplication& app)
     QApplication::processEvents();
     window->viewportForTest()->repaint();
     QApplication::processEvents();
-    QDir().mkpath(QStringLiteral("/tmp/opencode"));
+    QDir().mkpath(screenshotRoot());
     const QString screenshot =
-        QStringLiteral("/tmp/opencode/pvforge-solver-convert.png");
+        screenshotRoot() + QStringLiteral("/pvforge-solver-convert.png");
     if (!window->grab().save(screenshot))
     {
         qCritical() << "solver-convert-test: screenshot failed" << screenshot;

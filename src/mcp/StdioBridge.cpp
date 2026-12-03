@@ -18,8 +18,19 @@
 #include <cerrno>
 #include <cmath>
 #include <cstring>
+#include <limits>
 
-#if defined(Q_OS_UNIX)
+#if defined(Q_OS_WIN)
+// The build system may define these globally; fill in the gaps before the first
+// <windows.h> in this translation unit.
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#elif defined(Q_OS_UNIX)
 #include <signal.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -80,6 +91,49 @@ bool endpointProcessIsCurrent(qint64 pid, QString* detail)
     return true;
 #endif
 }
+#elif defined(Q_OS_WIN)
+// Windows endpoint files live in %LOCALAPPDATA%\PVForge, inside the current
+// user's profile; there is no UID to compare. Only the recorded pid still has
+// to be alive. A query that cannot answer is treated as alive: dropping a
+// live instance's endpoint is worse than retrying on the next start.
+bool endpointProcessIsCurrent(qint64 pid, QString* detail)
+{
+    if (pid <= 0)
+        return true; // Older endpoint files did not record a pid.
+    if (pid > qint64(std::numeric_limits<DWORD>::max()))
+    {
+        if (detail)
+            *detail = QStringLiteral("recorded process %1 is not running").arg(pid);
+        return false;
+    }
+
+    // PROCESS_QUERY_LIMITED_INFORMATION is the least privilege that allows
+    // GetExitCodeProcess() on another process.
+    const HANDLE process =
+        ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, DWORD(pid));
+    if (process == nullptr)
+    {
+        // ERROR_INVALID_PARAMETER means the pid no longer names a process.
+        // Anything else (for example ERROR_ACCESS_DENIED) may still be a live
+        // process this user cannot open, so keep the endpoint rather than
+        // declaring it stale.
+        if (::GetLastError() != ERROR_INVALID_PARAMETER)
+            return true;
+        if (detail)
+            *detail = QStringLiteral("recorded process %1 is not running").arg(pid);
+        return false;
+    }
+
+    DWORD exitCode = 0;
+    const BOOL queried = ::GetExitCodeProcess(process, &exitCode);
+    ::CloseHandle(process);
+    if (!queried || exitCode == STILL_ACTIVE)
+        return true;
+
+    if (detail)
+        *detail = QStringLiteral("recorded process %1 is not running").arg(pid);
+    return false;
+}
 #else
 bool endpointProcessIsCurrent(qint64, QString*) { return true; }
 #endif
@@ -134,7 +188,12 @@ QString defaultMcpEndpointPath()
     return QDir::homePath()
            + QStringLiteral("/Library/Application Support/PVForge/mcp-endpoint.json");
 #else
-    QString base = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
+    // Keep this identical to mcp2::detail::configDirectory(): an explicit
+    // XDG_CONFIG_HOME wins (Windows test mode relies on it for isolation), then
+    // the platform config location, then ~/.config.
+    QString base = qEnvironmentVariable("XDG_CONFIG_HOME").trimmed();
+    if (base.isEmpty())
+        base = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
     if (base.isEmpty())
         base = QDir::homePath() + QStringLiteral("/.config");
     return base + QStringLiteral("/PVForge/mcp-endpoint.json");
@@ -188,8 +247,17 @@ bool loadMcpEndpointFile(const QString& path, McpEndpoint* endpoint, QString* er
                                                         "user"));
         return false;
     }
-#else
+#elif defined(Q_OS_WIN)
+    // Windows has no POSIX mode or uid bits; the default path lives in the
+    // per-user profile, so an ACL check would only duplicate the OS default.
+    // Still reject a symlink or reparse point so the bridge cannot be pointed
+    // at JSON the user did not write.
     const QFileInfo info(path);
+    if (info.isSymLink())
+    {
+        *error = endpointFileError(path, QStringLiteral("file is a symbolic link"));
+        return false;
+    }
     if (!info.exists() || !info.isFile())
     {
         *error = endpointFileError(path, QStringLiteral("file does not exist; enable MCP "
@@ -197,6 +265,14 @@ bool loadMcpEndpointFile(const QString& path, McpEndpoint* endpoint, QString* er
                                                         "PVFORGE_MCP_TOKEN"));
         return false;
     }
+    if (info.size() > kMaxEndpointBytes)
+    {
+        *error = endpointFileError(path, QStringLiteral("file is larger than 64 KiB"));
+        return false;
+    }
+#else
+    // Other platforms have no extra ownership/mode checks; the size and JSON
+    // validation below still applies.
 #endif
 
     QFile file(path);

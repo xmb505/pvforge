@@ -1,5 +1,7 @@
 #include "mcp2/Internal.h"
 
+#include "common/ConsoleProcess.h"
+
 #include <QDateTime>
 #include <QDir>
 #include <QJsonArray>
@@ -25,7 +27,8 @@ GitRun runGit(const QString& root, const QStringList& arguments)
 {
     GitRun result;
     QProcess process;
-    process.start(QStringLiteral("git"),
+    pvf::hideConsoleWindow(process);
+    process.start(pvf::resolveExecutable(QStringLiteral("git")),
                   QStringList{QStringLiteral("-C"), root} + arguments);
     if (!process.waitForStarted(5000))
         return result;

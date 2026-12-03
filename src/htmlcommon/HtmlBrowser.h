@@ -91,7 +91,9 @@ private:
 
     void grantNextCapture();
     bool waitForEndpoint(int timeoutMs, QString* error);
-    bool waitForPipeReady(int timeoutMs, QString* error);
+    // One Browser.getVersion round trip: proves the DevTools transport is
+    // alive and records the product string (m_version) for cache keys.
+    bool waitForBrowserVersion(int timeoutMs, QString* error);
     bool openPipeDescriptors(QString* error);
     void closePipeDescriptors();
     void cleanupProcess();

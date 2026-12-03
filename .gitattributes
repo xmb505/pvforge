@@ -1,0 +1,8 @@
+# Keep shell/CI files LF-only: a Windows checkout with core.autocrlf would turn
+# the scripts into CRLF files and break bash under MSYS2.
+*.sh text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.cmake text eol=lf
+CMakeLists.txt text eol=lf
+CMakePresets.json text eol=lf

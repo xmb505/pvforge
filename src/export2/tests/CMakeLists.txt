@@ -5,7 +5,7 @@ add_executable(pvf_export2_tests
 target_link_libraries(pvf_export2_tests PRIVATE
     pvf_export2
     Qt6::Gui
-    PkgConfig::FFMPEG
+    Pvf::FFmpeg
 )
 
 set(PVF_EXPORT2_TEST_CASES
@@ -44,7 +44,7 @@ add_executable(pvf_export2_media_tests
 target_link_libraries(pvf_export2_media_tests PRIVATE
     pvf_export2
     Qt6::Gui
-    PkgConfig::FFMPEG
+    Pvf::FFmpeg
 )
 
 set(PVF_EXPORT2_MEDIA_TEST_CASES
@@ -63,7 +63,7 @@ endforeach()
 
 add_executable(pvf_export2_hidden_tests HiddenExportTests.cpp)
 target_link_libraries(pvf_export2_hidden_tests PRIVATE
-    pvf_export2 Qt6::Gui PkgConfig::FFMPEG)
+    pvf_export2 Qt6::Gui Pvf::FFmpeg)
 add_test(NAME export2.hiddenVisibility COMMAND pvf_export2_hidden_tests)
 set_tests_properties(export2.hiddenVisibility PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_IM_MODULE=none")

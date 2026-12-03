@@ -7,9 +7,10 @@
 
 namespace pvf::perf {
 
-// Snapshot of the process and host values shown in the monitor window.  The
-// provider only reads /proc on Linux; other platforms report unsupported so
-// the UI can keep the rest of the page functional.
+// Snapshot of the process and host values shown in the monitor window.  Linux
+// reads /proc, Windows uses GetProcessTimes/GetProcessMemoryInfo/Toolhelp and
+// reports CPU utilisation as the load-average analogue; other platforms report
+// unsupported so the UI can keep the rest of the page functional.
 struct SystemStats
 {
     bool supported = false;

@@ -7,7 +7,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui)
-find_package(PkgConfig REQUIRED)
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../../cmake")
+include(PvfFfmpeg)
+pvf_require_ffmpeg()
 
 # Standalone build: pull in sibling modules unless a parent build already
 # provides them.
@@ -36,11 +38,6 @@ if(NOT TARGET pvf_render2)
                      ${CMAKE_CURRENT_BINARY_DIR}/render2_dep)
 endif()
 
-if(NOT TARGET PkgConfig::FFMPEG)
-    pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET
-        libavformat libavcodec libavutil libswscale libswresample)
-endif()
-
 add_library(pvf_export2 STATIC
     Export.cpp
 )
@@ -55,7 +52,7 @@ target_link_libraries(pvf_export2 PUBLIC
     Qt6::Core
     Qt6::Gui
     PRIVATE
-    PkgConfig::FFMPEG
+    Pvf::FFmpeg
 )
 
 target_compile_features(pvf_export2 PUBLIC cxx_std_20)

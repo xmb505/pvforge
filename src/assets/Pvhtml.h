@@ -23,8 +23,9 @@ struct PvhtmlManifest
 //
 // Validation: the manifest (if present) must be valid JSON, `entry` must be a
 // safe relative path, and the entry file must exist inside the bundle. Zip
-// extraction requires the `unzip` executable and rejects absolute paths and
-// `..` entries. On success `manifest` (when given) receives the parsed values.
+// extraction uses `unzip` on Unix and the built-in PowerShell on Windows, and
+// rejects absolute paths and `..` entries. On success `manifest` (when given)
+// receives the parsed values.
 bool importPvhtml(const QString& sourceDirOrZip, const QString& destDir,
                   PvhtmlManifest* manifest, QString* error = nullptr);
 

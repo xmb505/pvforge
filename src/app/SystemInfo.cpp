@@ -15,7 +15,21 @@
 #include <QSysInfo>
 #include <QThread>
 
-#if __has_include(<sys/sysinfo.h>)
+#if defined(Q_OS_WIN)
+// The build system defines these globally; repeat them here because this
+// translation unit pulls in <windows.h> before any Qt header can help.
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+#include <QSettings>
+
+#include <vector>
+#elif defined(Q_OS_UNIX) && __has_include(<sys/sysinfo.h>)
 #include <sys/sysinfo.h>
 #endif
 
@@ -25,6 +39,12 @@ namespace {
 
 QString readOsPrettyName()
 {
+#if defined(Q_OS_WIN)
+    // Windows has no /etc/os-release; QSysInfo reads the registry/RtlGetVersion
+    // product name, which is what the About page wants ("Windows 11").
+    const QString pretty = QSysInfo::prettyProductName();
+    return pretty.isEmpty() ? QStringLiteral("未知系统") : pretty;
+#else
     QFile file(QStringLiteral("/etc/os-release"));
     if (file.open(QIODevice::ReadOnly | QIODevice::Text))
     {
@@ -45,7 +65,80 @@ QString readOsPrettyName()
     }
     const QString pretty = QSysInfo::prettyProductName();
     return pretty.isEmpty() ? QStringLiteral("未知系统") : pretty;
+#endif
 }
+
+#if defined(Q_OS_WIN)
+
+// Windows keeps the CPU marketing name under the per-package registry key that
+// the firmware populates; this is the same string Task Manager shows.
+QString readWindowsCpuModel()
+{
+    QSettings registry(
+        QStringLiteral("HKEY_LOCAL_MACHINE\\HARDWARE\\DESCRIPTION\\System\\"
+                       "CentralProcessor\\0"),
+        QSettings::NativeFormat);
+    const QString model =
+        registry.value(QStringLiteral("ProcessorNameString")).toString().trimmed();
+    return model.isEmpty() ? QStringLiteral("未知处理器") : model;
+}
+
+// GetActiveProcessorCount covers every processor group, so machines with more
+// than 64 logical CPUs are counted correctly; Qt's idealThreadCount is capped
+// by the group the process was started in.  Take the larger of the two.
+int readWindowsLogicalCores()
+{
+    const DWORD active = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+    int logical = active != 0 ? int(active) : 0;
+    const int ideal = QThread::idealThreadCount();
+    if (ideal > logical)
+        logical = ideal;
+    return logical > 0 ? logical : 1;
+}
+
+// One RelationProcessorCore entry per physical core, across every processor
+// group.  The older GetLogicalProcessorInformation() only reports the calling
+// group, which under-counts physical cores on >64-thread machines.
+int readWindowsPhysicalCores()
+{
+    DWORD bytes = 0;
+    if (GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &bytes)
+        || bytes == 0)
+    {
+        return 0;
+    }
+    // The returned structures are variable length, but every entry is at least
+    // one SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX, so an array of those is both
+    // large enough and correctly aligned for the sequence.
+    std::vector<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX> buffer(
+        static_cast<size_t>(bytes) / sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)
+        + 1);
+    if (!GetLogicalProcessorInformationEx(RelationProcessorCore, buffer.data(),
+                                          &bytes))
+    {
+        return 0;
+    }
+
+    int physical = 0;
+    const char* cursor = reinterpret_cast<const char*>(buffer.data());
+    const char* end = cursor + bytes;
+    while (cursor + sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX) <= end)
+    {
+        const auto* entry =
+            reinterpret_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(
+                cursor);
+        if (entry->Relationship == RelationProcessorCore)
+            ++physical;
+        // Relationship-specific structures are variable length; the header
+        // always carries the total size.
+        if (entry->Size == 0)
+            break;
+        cursor += entry->Size;
+    }
+    return physical;
+}
+
+#endif // Q_OS_WIN
 
 struct CpuDetails
 {
@@ -57,6 +150,14 @@ struct CpuDetails
 CpuDetails readCpuDetails()
 {
     CpuDetails cpu;
+#if defined(Q_OS_WIN)
+    cpu.model = readWindowsCpuModel();
+    cpu.logicalCores = readWindowsLogicalCores();
+    cpu.physicalCores = readWindowsPhysicalCores();
+    if (cpu.physicalCores <= 0)
+        cpu.physicalCores = cpu.logicalCores;
+    return cpu;
+#else
     QFile file(QStringLiteral("/proc/cpuinfo"));
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
     {
@@ -114,10 +215,19 @@ CpuDetails readCpuDetails()
         cpu.logicalCores = QThread::idealThreadCount();
     cpu.physicalCores = cores.isEmpty() ? cpu.logicalCores : int(cores.size());
     return cpu;
+#endif
 }
 
 QString readDesktopSession()
 {
+#if defined(Q_OS_WIN)
+    // Windows has no XDG desktop concept.  The terminal-services session name
+    // (Console, RDP-Tcp#12) is the closest analogue and is what matters when
+    // diagnosing remote-desktop rendering issues.
+    const QString session = qEnvironmentVariable("SESSIONNAME").trimmed();
+    return session.isEmpty() ? QStringLiteral("Windows")
+                             : QStringLiteral("Windows（%1）").arg(session);
+#else
     QString desktop = qEnvironmentVariable("XDG_CURRENT_DESKTOP");
     if (desktop.isEmpty())
         desktop = qEnvironmentVariable("DESKTOP_SESSION");
@@ -129,6 +239,7 @@ QString readDesktopSession()
     if (type.isEmpty())
         return desktop;
     return QStringLiteral("%1（%2）").arg(desktop, type);
+#endif
 }
 
 QString readScreens()
@@ -155,6 +266,38 @@ QString readScreens()
     }
     return screens.isEmpty() ? QStringLiteral("未检测到") : screens.join(QStringLiteral("；"));
 }
+
+#if defined(Q_OS_WIN)
+
+// Display adapters are registered as numbered instance subkeys (0000, 0001, …)
+// under the display class GUID; DriverDesc is the adapter name the driver
+// reports.  The class key also holds "Configuration"/"Properties" siblings, so
+// only numeric subkeys are considered.
+QString gpuFromWindowsRegistry()
+{
+    static const QString kDisplayClassKey = QStringLiteral(
+        "HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\Class\\"
+        "{4d36e968-e325-11ce-bfc1-08002be10318}");
+    QSettings registry(kDisplayClassKey, QSettings::NativeFormat);
+    QStringList gpus;
+    for (const QString& group : registry.childGroups())
+    {
+        bool instance = false;
+        group.toUInt(&instance);
+        if (!instance)
+            continue;
+        const QString desc =
+            registry.value(group + QStringLiteral("/DriverDesc"))
+                .toString()
+                .trimmed();
+        if (desc.isEmpty() || gpus.contains(desc))
+            continue;
+        gpus << desc;
+    }
+    return gpus.join(QStringLiteral("；"));
+}
+
+#else
 
 QString gpuFromLspci()
 {
@@ -230,13 +373,20 @@ QString gpuFromSysfs()
     return gpus.join(QStringLiteral("；"));
 }
 
+#endif // Q_OS_WIN
+
 QString readGpus()
 {
+#if defined(Q_OS_WIN)
+    const QString registry = gpuFromWindowsRegistry();
+    return registry.isEmpty() ? QStringLiteral("未检测到") : registry;
+#else
     const QString gpus = gpuFromLspci();
     if (!gpus.isEmpty())
         return gpus;
     const QString sysfs = gpuFromSysfs();
     return sysfs.isEmpty() ? QStringLiteral("未检测到") : sysfs;
+#endif
 }
 
 QString formatBytes(quint64 bytes)
@@ -280,7 +430,22 @@ SystemInfo collectSystemInfo()
     info.physicalCores = cpu.physicalCores;
     info.logicalCores = cpu.logicalCores;
 
-#if __has_include(<sys/sysinfo.h>)
+#if defined(Q_OS_WIN)
+    MEMORYSTATUSEX memory{};
+    memory.dwLength = sizeof(memory);
+    if (GlobalMemoryStatusEx(&memory))
+    {
+        info.memoryBytes = quint64(memory.ullTotalPhys);
+        // Windows has no separate swap area: the page file backs both paged
+        // anonymous memory and mapped files, and ullTotalPageFile already
+        // counts physical RAM.  The page file's own capacity above RAM is the
+        // closest equivalent of "swap", and is never negative.
+        const quint64 commitLimit = quint64(memory.ullTotalPageFile);
+        info.swapBytes = commitLimit > info.memoryBytes
+                             ? commitLimit - info.memoryBytes
+                             : 0;
+    }
+#elif defined(Q_OS_UNIX) && __has_include(<sys/sysinfo.h>)
     struct sysinfo systemInfo
     {
     };

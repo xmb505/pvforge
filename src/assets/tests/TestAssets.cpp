@@ -98,6 +98,47 @@ bool runProcess(const QString& program, const QStringList& arguments,
            && process.exitCode() == 0;
 }
 
+#if defined(Q_OS_WIN)
+QString quotePowerShellLiteral(const QString& value)
+{
+    QString escaped = value;
+    escaped.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QLatin1Char('\'') + escaped + QLatin1Char('\'');
+}
+
+// Create a zip whose single top-level entry is directory `itemName`, matching
+// the wrapped layout the import path expects. Windows has no `zip` executable,
+// so use the PowerShell built in to the OS.
+bool createZipArchive(const QString& sourceDir, const QString& itemName,
+                      const QString& zipPath)
+{
+    const QString powershell =
+        QStandardPaths::findExecutable(QStringLiteral("powershell.exe"));
+    if (powershell.isEmpty())
+        return false;
+    const QString script =
+        QStringLiteral(
+            "$ErrorActionPreference='Stop';"
+            "try { Compress-Archive -LiteralPath %1 -DestinationPath %2 -Force }"
+            " catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }")
+            .arg(quotePowerShellLiteral(
+                     QDir::toNativeSeparators(QDir(sourceDir).filePath(itemName))),
+                 quotePowerShellLiteral(QDir::toNativeSeparators(zipPath)));
+    return runProcess(powershell, {QStringLiteral("-NoProfile"),
+                                   QStringLiteral("-NonInteractive"),
+                                   QStringLiteral("-Command"), script});
+}
+#else
+bool createZipArchive(const QString& sourceDir, const QString& itemName,
+                      const QString& zipPath)
+{
+    return runProcess(QStringLiteral("zip"),
+                      {QStringLiteral("-q"), QStringLiteral("-r"), zipPath,
+                       itemName},
+                      sourceDir);
+}
+#endif
+
 bool makeTestVideo(const QString& path)
 {
     if (QStandardPaths::findExecutable(QStringLiteral("ffmpeg")).isEmpty())
@@ -689,8 +730,16 @@ void AssetsTest::pvhtmlDirectoryImport()
 
 void AssetsTest::pvhtmlZipImport()
 {
+#if defined(Q_OS_WIN)
+    // Windows always ships PowerShell; if it is missing the zip importer is
+    // broken, so fail instead of reporting a green skip (the Windows CI job
+    // treats this case as its only PowerShell-backend coverage).
+    QVERIFY(!QStandardPaths::findExecutable(QStringLiteral("powershell.exe"))
+                 .isEmpty());
+#else
     if (QStandardPaths::findExecutable(QStringLiteral("zip")).isEmpty())
         QSKIP("zip 不可用");
+#endif
 
     QTemporaryDir temporary;
     QVERIFY(temporary.isValid());
@@ -702,10 +751,7 @@ void AssetsTest::pvhtmlZipImport()
     QVERIFY(writeText(wrapper + QStringLiteral("/app.js"), "console.log(1)"));
 
     const QString zipPath = temporary.filePath(QStringLiteral("bundle.zip"));
-    QVERIFY(runProcess(QStringLiteral("zip"),
-                       {QStringLiteral("-q"), QStringLiteral("-r"), zipPath,
-                        QStringLiteral("wrapped")},
-                       source));
+    QVERIFY(createZipArchive(source, QStringLiteral("wrapped"), zipPath));
 
     pvf::assets::AssetStore store(temporary.filePath(QStringLiteral("project")));
     QString error;

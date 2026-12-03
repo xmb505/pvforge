@@ -8,18 +8,15 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_AUTOMOC ON)
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Test)
-find_package(PkgConfig REQUIRED)
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../../cmake")
+include(PvfFfmpeg)
+pvf_require_ffmpeg()
 
 # Standalone build: pull in the sibling asset module unless a parent build
 # already provides it.
 if(NOT TARGET pvf_assets)
     add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../assets
                      ${CMAKE_CURRENT_BINARY_DIR}/assets_dep)
-endif()
-
-if(NOT TARGET PkgConfig::FFMPEG)
-    pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET
-        libavformat libavcodec libavutil libswscale)
 endif()
 
 add_library(pvf_video2 STATIC
@@ -39,7 +36,7 @@ target_link_libraries(pvf_video2
     Qt6::Core
     Qt6::Gui
     PRIVATE
-    PkgConfig::FFMPEG
+    Pvf::FFmpeg
 )
 
 target_compile_features(pvf_video2 PUBLIC cxx_std_20)

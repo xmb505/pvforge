@@ -1,5 +1,7 @@
 #include "next/settings/GitDetect.h"
 
+#include "common/ConsoleProcess.h"
+
 #include <QFileInfo>
 #include <QProcess>
 #include <QStandardPaths>
@@ -18,6 +20,7 @@ GitInfo detectGit()
     info.executable = QFileInfo(executable).absoluteFilePath();
 
     QProcess process;
+    pvf::hideConsoleWindow(process);
     process.start(info.executable, {QStringLiteral("--version")});
     if (!process.waitForStarted(3000)) {
         info.error = QStringLiteral("无法启动 git：%1").arg(process.errorString());

@@ -13,6 +13,10 @@
 #include <QStringList>
 #include <QTemporaryDir>
 
+#if defined(Q_OS_WIN)
+#include "common/ConsoleProcess.h"
+#endif
+
 namespace pvf::assets {
 
 namespace {
@@ -113,7 +117,165 @@ bool copyTreeContents(const QString& sourceDir, const QString& destDir,
     return true;
 }
 
-bool validateZipEntries(const QString& zipPath, QString* error)
+// Everything the import path needs from a zip listing: the entry names, and
+// the sum of the uncompressed sizes (used to reject zip bombs before any
+// extraction happens).
+struct ZipListing
+{
+    QStringList entries;
+    qint64 totalUncompressedBytes = 0;
+};
+
+// Shared validation for both backends. The platform-specific half only has to
+// produce a listing; path, count and size rules live here so Unix and Windows
+// cannot drift apart.
+bool validateZipListing(const ZipListing& listing, QString* error)
+{
+    int entryCount = 0;
+    for (const QString& rawEntry : listing.entries)
+    {
+        QString entry = rawEntry.trimmed();
+        if (entry.isEmpty())
+            continue;
+        entry.replace(QLatin1Char('\\'), QLatin1Char('/'));
+        if (!isSafeRelativePath(entry))
+        {
+            setError(error, QStringLiteral("zip 包含不安全的路径: %1").arg(entry));
+            return false;
+        }
+        if (++entryCount > kMaxBundleFiles)
+        {
+            setError(error, QStringLiteral("zip 文件数超过上限 %1")
+                                .arg(kMaxBundleFiles));
+            return false;
+        }
+    }
+    if (listing.totalUncompressedBytes > kMaxBundleBytes)
+    {
+        setError(error, QStringLiteral("zip 解包后总大小超过上限 %1 字节")
+                            .arg(kMaxBundleBytes));
+        return false;
+    }
+    return true;
+}
+
+#if defined(Q_OS_WIN)
+
+// PowerShell single-quoted strings are literal except for `'`, which is
+// escaped by doubling. Everything else (backslashes, `$`, spaces, Chinese)
+// needs no treatment.
+QString quotePowerShellLiteral(const QString& value)
+{
+    QString escaped = value;
+    escaped.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return QLatin1Char('\'') + escaped + QLatin1Char('\'');
+}
+
+QString findPowerShell(QString* error)
+{
+    const QString powershell =
+        QStandardPaths::findExecutable(QStringLiteral("powershell.exe"));
+    if (powershell.isEmpty())
+        setError(error, QStringLiteral("需要 PowerShell 才能导入 zip 格式的 pvhtml"));
+    return powershell;
+}
+
+// Fail fast instead of leaving half a listing behind.
+//
+// Do NOT touch [Console]::OutputEncoding here: Qt starts console children of a
+// GUI process with CREATE_NO_WINDOW, so the child has no console and the
+// property setter throws an IOException ("The handle is invalid"), which would
+// make every import fail before the try block. Entry names are therefore sent
+// as ASCII Base64 (see readZipListingWindows), which is immune to the code page
+// PowerShell picks when stdout is redirected.
+QString powerShellPrelude()
+{
+    return QStringLiteral("$ErrorActionPreference='Stop';");
+}
+
+QString powerShellFailureDetails(QProcess& process)
+{
+    QString details = QString::fromLocal8Bit(process.readAllStandardError()).trimmed();
+    if (details.isEmpty())
+        details = process.errorString();
+    return details;
+}
+
+bool readZipListingWindows(const QString& zipPath, ZipListing* listing, QString* error)
+{
+    const QString powershell = findPowerShell(error);
+    if (powershell.isEmpty())
+        return false;
+
+    const QString script =
+        powerShellPrelude()
+        + QStringLiteral(
+              "Add-Type -AssemblyName System.IO.Compression.FileSystem;"
+              "try {"
+              " $archive=[System.IO.Compression.ZipFile]::OpenRead(%1);"
+              " try {"
+              "  $archive.Entries | ForEach-Object {"
+              " $_.Length.ToString() + [char]9 +"
+              " [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($_.FullName))"
+              " }"
+              " } finally { $archive.Dispose() }"
+              "} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }")
+              .arg(quotePowerShellLiteral(QDir::toNativeSeparators(zipPath)));
+
+    QProcess process;
+    pvf::hideConsoleWindow(process);
+    process.start(powershell, {QStringLiteral("-NoProfile"),
+                               QStringLiteral("-NonInteractive"),
+                               QStringLiteral("-Command"), script});
+    if (!process.waitForFinished(120000)
+        || process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0)
+    {
+        setError(error, QStringLiteral("无法读取 zip 内容: %1")
+                            .arg(powerShellFailureDetails(process)));
+        return false;
+    }
+
+    QByteArray output = process.readAllStandardOutput();
+    if (output.startsWith("\xEF\xBB\xBF"))
+        output.remove(0, 3);
+    const QList<QByteArray> lines = output.split('\n');
+    for (const QByteArray& rawLine : lines)
+    {
+        // Only ASCII is on the wire: "<decimal size><TAB><Base64(UTF-8 name)>".
+        const QString line = QString::fromLatin1(rawLine).trimmed();
+        if (line.isEmpty())
+            continue;
+        const qsizetype tab = line.indexOf(QLatin1Char('\t'));
+        bool ok = false;
+        const qint64 size = tab > 0 ? line.left(tab).toLongLong(&ok) : 0;
+        const QByteArray nameBytes =
+            tab > 0 ? QByteArray::fromBase64(line.mid(tab + 1).toLatin1(),
+                                             QByteArray::Base64Encoding)
+                    : QByteArray();
+        const QString entry = QString::fromUtf8(nameBytes);
+        if (tab <= 0 || !ok || size < 0 || nameBytes.isEmpty() || entry.isEmpty())
+        {
+            setError(error, QStringLiteral("无法解析 zip 条目: %1").arg(line));
+            return false;
+        }
+        listing->entries.append(entry);
+        // Saturate instead of overflowing on a hostile entry size.
+        if (size > kMaxBundleBytes
+            || listing->totalUncompressedBytes > kMaxBundleBytes - size)
+        {
+            listing->totalUncompressedBytes = kMaxBundleBytes + 1;
+        }
+        else
+        {
+            listing->totalUncompressedBytes += size;
+        }
+    }
+    return true;
+}
+
+#else
+
+bool readZipListingUnix(const QString& zipPath, ZipListing* listing, QString* error)
 {
     const QString unzip = QStandardPaths::findExecutable(QStringLiteral("unzip"));
     if (unzip.isEmpty())
@@ -133,24 +295,12 @@ bool validateZipEntries(const QString& zipPath, QString* error)
     }
 
     const QList<QByteArray> lines = list.readAllStandardOutput().split('\n');
-    int entryCount = 0;
     for (const QByteArray& rawLine : lines)
     {
-        QString entry = QString::fromLocal8Bit(rawLine).trimmed();
+        const QString entry = QString::fromLocal8Bit(rawLine).trimmed();
         if (entry.isEmpty())
             continue;
-        entry.replace(QLatin1Char('\\'), QLatin1Char('/'));
-        if (!isSafeRelativePath(entry))
-        {
-            setError(error, QStringLiteral("zip 包含不安全的路径: %1").arg(entry));
-            return false;
-        }
-        if (++entryCount > kMaxBundleFiles)
-        {
-            setError(error, QStringLiteral("zip 文件数超过上限 %1")
-                                .arg(kMaxBundleFiles));
-            return false;
-        }
+        listing->entries.append(entry);
     }
 
     // Reject zip bombs before extraction. `unzip -Z -l` prints one line per
@@ -183,18 +333,55 @@ bool validateZipEntries(const QString& zipPath, QString* error)
         if (!ok)
             continue;
         totalBytes += size;
-        if (totalBytes > kMaxBundleBytes)
-        {
-            setError(error, QStringLiteral("zip 解包后总大小超过上限 %1 字节")
-                                .arg(kMaxBundleBytes));
-            return false;
-        }
     }
+    listing->totalUncompressedBytes = totalBytes;
     return true;
+}
+
+#endif // Q_OS_WIN
+
+bool validateZipEntries(const QString& zipPath, QString* error)
+{
+    ZipListing listing;
+#if defined(Q_OS_WIN)
+    if (!readZipListingWindows(zipPath, &listing, error))
+        return false;
+#else
+    if (!readZipListingUnix(zipPath, &listing, error))
+        return false;
+#endif
+    return validateZipListing(listing, error);
 }
 
 bool extractZip(const QString& zipPath, const QString& destDir, QString* error)
 {
+#if defined(Q_OS_WIN)
+    const QString powershell = findPowerShell(error);
+    if (powershell.isEmpty())
+        return false;
+
+    const QString script =
+        powerShellPrelude()
+        + QStringLiteral(
+              "try { Expand-Archive -LiteralPath %1 -DestinationPath %2 -Force }"
+              " catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }")
+              .arg(quotePowerShellLiteral(QDir::toNativeSeparators(zipPath)),
+                   quotePowerShellLiteral(QDir::toNativeSeparators(destDir)));
+
+    QProcess process;
+    pvf::hideConsoleWindow(process);
+    process.start(powershell, {QStringLiteral("-NoProfile"),
+                               QStringLiteral("-NonInteractive"),
+                               QStringLiteral("-Command"), script});
+    if (!process.waitForFinished(300000)
+        || process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0)
+    {
+        setError(error, QStringLiteral("zip 解包失败: %1")
+                            .arg(powerShellFailureDetails(process)));
+        return false;
+    }
+    return true;
+#else
     const QString unzip = QStandardPaths::findExecutable(QStringLiteral("unzip"));
     if (unzip.isEmpty())
     {
@@ -213,6 +400,7 @@ bool extractZip(const QString& zipPath, const QString& destDir, QString* error)
         return false;
     }
     return true;
+#endif
 }
 
 QString findBundleRoot(const QString& stageDir)

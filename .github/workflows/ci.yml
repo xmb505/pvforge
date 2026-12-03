@@ -100,3 +100,92 @@ jobs:
           fi
           ldd build/release/pvforge | grep -q 'not found' && exit 1 || true
           "$RUNNER_TEMP/pvforge-install/bin/pvforge-mcp" --version
+
+  windows:
+    name: Windows 构建（MSYS2 MINGW64）
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+
+      - name: 安装 MSYS2 依赖
+        run: ci/install-deps-msys2.sh
+
+      - name: 配置（Debug + 自检）
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Debug
+          -DBUILD_TESTING=ON
+          -DPVFORGE_BUILD_SELF_TESTS=ON
+
+      - name: 构建（编辑器 + 自检二进制）
+        run: cmake --build build -j 2 --target pvforge pvforge-mcp pvforge-tests pvf_assets_tests
+
+      - name: 平台中立自检
+        run: |
+          # mcp-bridge-test exercises the Windows stdio bridge against a mock
+          # HTTP endpoint; solver-convert-test is the one functional UI case.
+          ctest --test-dir build --output-on-failure --no-tests=error \
+            -R '^pvf\.(self-test|solver-convert-test|mcp-bridge-test)$'
+          # --no-tests=error only catches "nothing matched"; assert the exact
+          # count so a renamed/removed case cannot silently shrink coverage.
+          [ "$(ctest --test-dir build -N -R '^pvf\.(self-test|solver-convert-test|mcp-bridge-test)$' \
+               | grep -c 'Test #')" = 3 ]
+          # The PowerShell zip backend has no other coverage; these two cases
+          # build and import a .pvhtml bundle on the real Windows host.
+          ctest --test-dir build --output-on-failure --no-tests=error \
+            -R '^assets\.pvhtml(Zip|Directory)Import$'
+          [ "$(ctest --test-dir build -N -R '^assets\.pvhtml(Zip|Directory)Import$' \
+               | grep -c 'Test #')" = 2 ]
+
+      - name: 配置（Release）
+        run: >
+          cmake -S . -B build-release -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DBUILD_TESTING=OFF
+          -DPVFORGE_BUILD_SELF_TESTS=OFF
+
+      - name: 构建 Release
+        run: cmake --build build-release -j 2
+
+      - name: 打包（windeployqt + 运行期 DLL）
+        run: |
+          mkdir -p dist
+          cp build-release/pvforge.exe build-release/pvforge-mcp.exe dist/
+          windeployqt --release --compiler-runtime --no-translations --no-opengl-sw dist/pvforge.exe
+          for dll in $(ldd build-release/pvforge.exe | awk '/mingw64\/bin/ {print $3}'); do
+            cp "$dll" dist/ || exit 1
+          done
+          # A missing platform/plugin file produces a package that starts and
+          # immediately dies, so fail the job instead of shipping it.
+          for plugin in platforms/qwindows.dll sqldrivers/qsqlite.dll; do
+            test -f "dist/$plugin" || { echo "missing Qt plugin: $plugin" >&2; exit 1; }
+          done
+          ls -la dist
+
+      - name: 交付包冒烟
+        run: |
+          test -f dist/pvforge.exe
+          # Run with only dist + system directories in PATH: /mingw64/bin must
+          # not satisfy imports the package forgot to ship.
+          env PATH="$PWD/dist:/c/Windows/System32:/c/Windows" dist/pvforge-mcp.exe --version
+          # Every non-system import must physically exist in dist.
+          for d in $(ldd dist/pvforge.exe | awk '{print $1}'); do
+            case "$d" in api-ms-win-*|ext-ms-*) continue ;; esac
+            if [ -f "/c/Windows/System32/$d" ]; then continue; fi
+            test -f "dist/$d" || { echo "dist is missing runtime DLL: $d" >&2; exit 1; }
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pvforge-windows-x86_64
+          path: dist
+          if-no-files-found: error

@@ -8,7 +8,9 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_AUTOMOC ON)
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Multimedia)
-find_package(PkgConfig REQUIRED)
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../../cmake")
+include(PvfFfmpeg)
+pvf_require_ffmpeg()
 
 # Standalone build: pull in sibling modules unless a parent build already
 # provides them.
@@ -20,11 +22,6 @@ endif()
 if(NOT TARGET pvf_assets)
     add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../assets
                      ${CMAKE_CURRENT_BINARY_DIR}/assets_dep)
-endif()
-
-if(NOT TARGET PkgConfig::FFMPEG)
-    pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET
-        libavformat libavcodec libavutil libswresample)
 endif()
 
 add_library(pvf_audio2 STATIC
@@ -47,7 +44,7 @@ target_link_libraries(pvf_audio2
     Qt6::Gui
     Qt6::Multimedia
     PRIVATE
-    PkgConfig::FFMPEG
+    Pvf::FFmpeg
 )
 
 target_compile_features(pvf_audio2 PUBLIC cxx_std_20)

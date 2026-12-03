@@ -17,8 +17,42 @@
 #include <QSettings>
 #include <QTimer>
 
+#if defined(Q_OS_WIN)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+#include <cstdio>
+#endif
+
 int main(int argc, char* argv[])
 {
+#if defined(Q_OS_WIN)
+    // The editor is a GUI-subsystem executable, so it starts without a console
+    // and qInfo/qCritical would vanish when the user runs `pvforge.exe --shot`
+    // or `--open` from a terminal. Attach to the parent console when there is
+    // one; launched from Explorer this simply fails and nothing happens.
+    if (::AttachConsole(ATTACH_PARENT_PROCESS))
+    {
+        // Only adopt the console when no valid std handle was inherited: with
+        // `pvforge --shot 2>log.txt` the shell already set up a redirect and
+        // freopen("CONOUT$") would silently undo it.
+        const HANDLE out = ::GetStdHandle(STD_OUTPUT_HANDLE);
+        const HANDLE err = ::GetStdHandle(STD_ERROR_HANDLE);
+        if (out == nullptr || out == INVALID_HANDLE_VALUE)
+            std::freopen("CONOUT$", "w", stdout);
+        if (err == nullptr || err == INVALID_HANDLE_VALUE)
+            std::freopen("CONOUT$", "w", stderr);
+        // Ctrl+C in the parent console would otherwise hit the default handler
+        // and TerminateProcess the editor, skipping Qt teardown and autosave.
+        ::SetConsoleCtrlHandler(nullptr, TRUE);
+    }
+#endif
+
     // The current media pipeline decodes video first frames and audio with
     // FFmpeg software decoders. Keep Qt Multimedia's video backends from
     // probing VDPAU/VAAPI until real video playback is implemented; this also

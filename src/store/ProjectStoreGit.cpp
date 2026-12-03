@@ -1,5 +1,7 @@
 #include "store/ProjectStoreSupport.h"
 
+#include "common/ConsoleProcess.h"
+
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -8,6 +10,7 @@
 #include <QRegularExpression>
 #include <QSet>
 #include <QSaveFile>
+#include <QStandardPaths>
 
 #include <algorithm>
 #include <utility>
@@ -217,6 +220,7 @@ ProcessResult runProcess(const QString& program, const QStringList& arguments,
 {
     ProcessResult result;
     QProcess process;
+    pvf::hideConsoleWindow(process);
     if (!workDir.isEmpty())
         process.setWorkingDirectory(workDir);
 
@@ -292,7 +296,8 @@ ProcessResult runGit(const QString& root, const QStringList& arguments)
         root,
     };
     fullArguments += arguments;
-    return runProcess(QStringLiteral("git"), fullArguments);
+    return runProcess(pvf::resolveExecutable(QStringLiteral("git")),
+                      fullArguments);
 }
 
 QString processFailure(const ProcessResult& result)
@@ -311,8 +316,9 @@ QString processFailure(const ProcessResult& result)
 
 bool gitVersion(QString* version)
 {
-    const ProcessResult git = runProcess(QStringLiteral("git"),
-                                         {QStringLiteral("--version")});
+    const ProcessResult git =
+        runProcess(pvf::resolveExecutable(QStringLiteral("git")),
+                   {QStringLiteral("--version")});
     if (!git.started || git.exitCode != 0)
     {
         if (version)
@@ -326,8 +332,9 @@ bool gitVersion(QString* version)
 
 bool checkGit(QString* error)
 {
-    const ProcessResult git = runProcess(QStringLiteral("git"),
-                                         {QStringLiteral("--version")});
+    const ProcessResult git =
+        runProcess(pvf::resolveExecutable(QStringLiteral("git")),
+                   {QStringLiteral("--version")});
     if (!git.started || git.exitCode != 0)
     {
         setError(error,

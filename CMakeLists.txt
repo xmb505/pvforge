@@ -2,6 +2,8 @@ cmake_minimum_required(VERSION 3.21)
 
 project(PVForge VERSION 0.4.0 DESCRIPTION "2D music PV editor with a Mine-imator style animation workflow" LANGUAGES CXX)
 
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+
 # Debug builds default to tests; a plain Release configure must not compile
 # test hooks or test binaries unless the caller explicitly asks for them.
 set(_pvf_testing_default OFF)
@@ -52,11 +54,27 @@ if(TARGET Qt6::WebSockets)
 else()
     message(STATUS "Qt6 WebSockets development files not found; the loopback RFC 6455 fallback uses the built-in client")
 endif()
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET
-    libavformat libavcodec libavutil libswscale libswresample)
+include(PvfFfmpeg)
+pvf_require_ffmpeg()
 
 qt_standard_project_setup()
+
+# Windows toolchain hardening:
+# - NOMINMAX keeps <windows.h> from defining min/max macros that break
+#   std::min/std::max/std::clamp and Qt headers.
+# - WIN32_LEAN_AND_MEAN trims the Win32 headers pulled in by transitive code.
+# - _USE_MATH_DEFINES exposes M_PI, which the icon/vector drawing code uses.
+if(WIN32)
+    add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN _USE_MATH_DEFINES)
+    # Do not add _WIN32_WINNT here: Qt6::Platform already exports
+    # _WIN32_WINNT=0x0A00/WINVER=0x0A00 to every target that links Qt, and a
+    # second (lower) value would be a conflicting definition nobody warns about.
+endif()
+if(MSVC)
+    # Sources contain UTF-8 Chinese string literals; without /utf-8 MSVC reads
+    # them in the system code page and mangles (or rejects) them.
+    add_compile_options(/utf-8)
+endif()
 
 # The stdio bridge is shared by the pvforge-mcp CLI and its self-test; keep it
 # in one library so the TU is compiled once.  The editor GUI does not link it.
@@ -188,7 +206,7 @@ target_compile_definitions(pvf_app PRIVATE
 target_include_directories(pvf_app PUBLIC src)
 target_link_libraries(pvf_app PUBLIC
     Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Concurrent Qt6::Multimedia Qt6::Network
-    PkgConfig::FFMPEG
+    Pvf::FFmpeg
     pvf_gizmo
     pvf_perf
 )
@@ -212,6 +230,16 @@ add_executable(pvforge src/main.cpp)
 target_include_directories(pvforge PRIVATE src)
 target_link_libraries(pvforge PRIVATE pvf_app)
 pvf_add_lang_resources(pvforge)
+
+if(WIN32)
+    # The editor is a desktop application: without the WIN32 subsystem Windows
+    # opens a console window behind the main window. Setting WIN32_EXECUTABLE
+    # is enough: Qt6::Core's INTERFACE_LINK_LIBRARIES contains a generator
+    # expression that pulls in Qt6::EntryPointPrivate (the WinMain shim that
+    # forwards to main()) for executable targets with this property. Linking
+    # Qt6::EntryPoint by hand would fail -- that target does not exist.
+    set_target_properties(pvforge PROPERTIES WIN32_EXECUTABLE TRUE)
+endif()
 
 if(PVFORGE_BUILD_SELF_TESTS)
     set(PVF_TEST_SOURCES

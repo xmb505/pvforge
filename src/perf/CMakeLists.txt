@@ -18,3 +18,9 @@ add_library(pvf_perf STATIC
 target_include_directories(pvf_perf PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_link_libraries(pvf_perf PUBLIC Qt6::Core)
 target_compile_features(pvf_perf PUBLIC cxx_std_20)
+
+if(WIN32)
+    # GetProcessMemoryInfo lives in psapi; MinGW only resolves it via -lpsapi
+    # (kernel32's K32* alias is used on newer SDKs, which this link also covers).
+    target_link_libraries(pvf_perf PRIVATE psapi)
+endif()
