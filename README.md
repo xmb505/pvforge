@@ -43,10 +43,10 @@ cmake --build --preset debug -j 8
 ./build/debug/pvforge
 ```
 
-Windows（MSYS2 MinGW-w64，**试验性**：CI 会尝试构建，不保证可用）：
+Windows（MSYS2 UCRT64 + MinGW-w64，**试验性**：CI 会尝试构建，不保证可用）：
 
 ```bash
-# 在 MSYS2 的 MINGW64 终端里
+# 在 MSYS2 的 UCRT64 终端里
 ci/install-deps-msys2.sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
 cmake --build build -j

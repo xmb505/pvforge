@@ -2,7 +2,7 @@
 
 CI 有四道 gate：代码体量 ratchet、Linux Debug 构建 + 全量 `ctest`（含需要 Chrome 的 HTML
 图层用例）、Linux Release 构建 + 交付检查（确认 `ForTest` 钩子没有漏进 Release），以及
-Windows（MSYS2 MINGW64）构建 + 打包。本地命令见下。
+Windows（MSYS2 UCRT64）构建 + 打包。本地命令见下。
 
 ## 依赖
 
@@ -13,7 +13,7 @@ ci/install-deps.sh              # apt：Ninja、ccache、FFmpeg 开发库、Qt �
 ci/install-deps.sh --qt 6.7.3   # 额外用 aqtinstall 装 Qt 到 build/qt/6.7.3/linux_gcc_64
 ```
 
-Windows（MSYS2 MINGW64 终端，CI 用同一条路径）：
+Windows（MSYS2 UCRT64 终端，CI 用同一条路径；当前 `mingw64` 仓库没有 `qt6-multimedia`，所以选 UCRT64）：
 
 ```bash
 ci/install-deps-msys2.sh        # pacman：GCC、CMake、Ninja、pkgconf、Qt6、FFmpeg
@@ -55,7 +55,7 @@ QT_QPA_PLATFORM=offscreen ./build/debug/pvforge-tests --settings-test
 
 ## Windows
 
-构建（MSYS2 MINGW64）：
+构建（MSYS2 UCRT64）：
 
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF

@@ -102,7 +102,7 @@ jobs:
           "$RUNNER_TEMP/pvforge-install/bin/pvforge-mcp" --version
 
   windows:
-    name: Windows 构建（MSYS2 MINGW64）
+    name: Windows 构建（MSYS2 UCRT64）
     runs-on: windows-latest
     timeout-minutes: 120
     defaults:
@@ -113,7 +113,7 @@ jobs:
 
       - uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: false
 
       - name: 安装 MSYS2 依赖
@@ -161,7 +161,7 @@ jobs:
           mkdir -p dist
           cp build-release/pvforge.exe build-release/pvforge-mcp.exe dist/
           windeployqt --release --compiler-runtime --no-translations --no-opengl-sw dist/pvforge.exe
-          for dll in $(ldd build-release/pvforge.exe | awk '/mingw64\/bin/ {print $3}'); do
+          for dll in $(ldd build-release/pvforge.exe | awk '/(mingw64|ucrt64)\/bin\// {print $3}'); do
             cp "$dll" dist/ || exit 1
           done
           # A missing platform/plugin file produces a package that starts and

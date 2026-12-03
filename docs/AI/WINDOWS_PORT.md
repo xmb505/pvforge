@@ -6,7 +6,7 @@
 
 ## 目标与状态
 
-- 尝试目标：Windows 10/11 x86_64，主路径 **MSYS2 MINGW64**（GCC + Qt 6 + FFmpeg + pkg-config），`.github/workflows/ci.yml` 的 `windows` job 会尝试构建；**该 job 尚未运行过**。
+- 尝试目标：Windows 10/11 x86_64，主路径 **MSYS2 UCRT64**（GCC + Qt 6 + FFmpeg + pkg-config；当前 mingw64 仓库缺 qt6-multimedia），`.github/workflows/ci.yml` 的 `windows` job 会尝试构建；**该 job 尚未运行过**。
 - 兜底路径：MSVC + vcpkg（`cmake/PvfFfmpeg.cmake` 的 find_path/find_library 分支），未进 CI、未真机验证。
 - Linux 功能路径保持不变（行为差异见文末「行为变化」）；本机全量 `ctest` 446/449，3 条失败都是本机 Chrome sandbox/headless 环境问题，其中 2 条在移植前二进制上同样失败、1 条单独跑可通过，详见「验证」。
 
