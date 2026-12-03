@@ -25,6 +25,7 @@
 #include <QTimer>
 #include <QVector>
 
+#include <cstdio>
 #include <functional>
 #include <memory>
 
@@ -323,6 +324,10 @@ int mcpBridgeTest()
     int failures = 0;
     const auto fail = [&failures](const QString& message) {
         qCritical() << "mcp-bridge-test:" << message;
+        // qCritical can land in OutputDebugString when Qt sees no console
+        // window (CI runners); stderr is what CTest and the shell capture.
+        std::fprintf(stderr, "mcp-bridge-test: %s\n", qPrintable(message));
+        std::fflush(stderr);
         ++failures;
     };
     const auto failIf = [&fail](bool condition, const QString& message) {
@@ -330,6 +335,8 @@ int mcpBridgeTest()
             fail(message);
     };
 
+    std::fprintf(stderr, "mcp-bridge-test: start\n");
+    std::fflush(stderr);
     QTemporaryDir tempDir;
     failIf(!tempDir.isValid(), QStringLiteral("cannot create a temporary directory"));
     const QString endpointPath = tempDir.filePath(QStringLiteral("mcp-endpoint.json"));
@@ -1022,6 +1029,8 @@ int mcpBridgeTest()
                   "checks";
 #endif
 
+    std::fprintf(stderr, "mcp-bridge-test: failures=%d\n", failures);
+    std::fflush(stderr);
     qInfo() << "mcp-bridge-test failures" << failures;
     return failures == 0 ? 0 : 1;
 }
