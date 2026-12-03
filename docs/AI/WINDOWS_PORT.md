@@ -28,7 +28,7 @@
 
 - Linux：`cmake --preset debug && cmake --build ... && ctest`。2026-12-03 从零构建后全量 449 项里 446 通过（`-j 6`，`PVFORGE_CHROME_NO_SANDBOX=1`）；失败的 `pvf.html-vars-test`（Chrome 下超时）、`html2.chromeExecutableOverride`（帧截图断言）、`next.media_services`（并发下 Chrome 子进程崩溃）都属于本机 `/opt/google/chrome/chrome-sandbox` 权限不对 + headless 负载问题：前两条在**移植前二进制**上同样失败，`next.media_services` 单独跑可通过。Linux CI 的 Chrome 安装正常、串行度更低，不需要该变量。
 - Windows 目标交叉语法检查（Linux 主机即可）：`tools/windows-syntax-check.sh fetch` 一次下载依赖，之后 `tools/windows-syntax-check.sh` 对 `src/**/*.cpp`（含测试）做 `zig clang -target x86_64-unknown-windows-gnu -fsyntax-only`；缓存默认在仓库 `.cache/pvforge-wincheck/`（gitignore）。2026-12-03 全量 252/252 通过。**这是跨编译器语法预检，不是构建、链接或运行，也不能替代 CI。**
-- Windows CI：MSYS2 job 构建 Debug（`pvforge`/`pvforge-mcp`/`pvforge-tests`/`pvf_assets_tests`）和 Release，跑 `pvf.self-test`、`pvf.solver-convert-test`、`pvf.mcp-bridge-test` 以及 `assets.pvhtmlZipImport`/`assets.pvhtmlDirectoryImport`，用 `windeployqt` + `ldd` 出 artifact，检查 `platforms/qwindows.dll`、`sqldrivers/qsqlite.dll` 存在，并对交付包跑 `pvforge-mcp --version` 与 `ldd | not found`。**该 job 尚未真正运行过**（改动未提交、未 push），所以上面的 CI 行为是设计而不是结果。
+- Windows CI：MSYS2 job 构建 Debug（`pvforge`/`pvforge-mcp`/`pvforge-tests`/`pvf_assets_tests`）和 Release，跑 `pvf.self-test`、`pvf.solver-convert-test`、`pvf.mcp-bridge-test` 以及 `assets.pvhtmlZipImport`/`assets.pvhtmlDirectoryImport`，用 `windeployqt` + `ldd` 出 artifact，检查 `platforms/qwindows.dll`、`sqldrivers/qsqlite.dll` 存在，并对交付包跑 `pvforge-mcp --version` 与 `ldd | not found`。**该 job 已跑通**（2026-12-04 首次运行，产出 `pvforge-windows-x86_64` artifact）。注意：同一 workflow 的 Linux Debug job 仍会偶发失败，原因是 `pvf.html-vars-test` / `html2.*` 在真实 Chrome 下会随机卡住（移植前的二进制同样能复现），与本移植无关；Windows job 本身是绿的。
 
 ## 行为变化（Linux 侧也要知道）
 
@@ -38,7 +38,7 @@
 
 ## 已知限制 / 未验证
 
-- **没有真 Windows 运行时验证**：本机只有 Linux；Windows 分支靠交叉语法检查 + CI 构建兜底，真机冒烟仍待做（尤其 PowerShell zip 导入、App Paths 探测、taskkill、QSettings 注册表读取）。
+- **没有真 Windows 运行时验证**：本机只有 Linux；Windows 分支靠交叉语法检查 + CI 构建兜底，真机冒烟仍待做（尤其 PowerShell zip 导入、App Paths 探测、taskkill、QSettings 注册表读取）。CI 只跑了 5 个平台中立用例，不代表功能可用。
 - **MSVC 未验证**：CI 只跑 MinGW；MSVC 路径依赖 `cmake/PvfFfmpeg.cmake` 的 fallback 和 `/utf-8`。
 - **HTML 安全模型降级**：Windows 的 DevTools 是 loopback WebSocket，无鉴权；Unix 的 fd 3/4 边界在 Windows 不存在。
 - **测试未整体移植**：很多自检把截图写死到 `/tmp/opencode`，依赖 POSIX 权限位/符号链接/`.sh` 假 git；Windows CI 只跑平台中立用例。要全量跑 Windows 测试需先把这些用例平台化。
